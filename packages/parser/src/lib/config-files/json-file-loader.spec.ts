@@ -6,7 +6,10 @@ import {
   getFileSystemProvider,
   setFileSystemProvider,
 } from '../environment-provider.js';
-import { getJsonFileConfigLoader } from './json-file-loader.js';
+import {
+  getJsonFileConfigLoader,
+  JsonFileConfigLoader,
+} from './json-file-loader.js';
 import { isAggregateConfigProvider } from './aggregate-config-provider.js';
 
 function win32FileSystem(files: string[]): FileSystemProvider {
@@ -81,5 +84,16 @@ describe('getJsonFileConfigLoader', () => {
     expect(loader.resolve('/work/project/nested')).toBe(
       '/work/my-app.config.json'
     );
+  });
+
+  it('should construct multiple leaf providers for multiple filenames', () => {
+    const loaders = new JsonFileConfigLoader({
+      filename: ['config.json', 'alt.config.json'],
+    });
+
+    expect(Array.isArray(loaders)).toBe(true);
+    expect(loaders).toHaveLength(2);
+    expect(loaders[0]).toHaveProperty('resolve');
+    expect(isAggregateConfigProvider(loaders[0])).toBe(false);
   });
 });
