@@ -40,6 +40,7 @@ import {
   Command,
   CommandInheritance,
   ErrorHandler,
+  HandlerExecutionError,
   HelpCallback,
   HelpContext,
   OptionInfo,
@@ -195,48 +196,65 @@ export class InternalCLI<
 
   private _catchHandler?: CatchHandler<TArgs>;
 
+  // Default error handler chain. User-registered handlers are prepended via
+  // `errorHandler()` and run first, so these act as fallbacks. Handlers that
+  // don't match the error type should re-throw to pass the error to the next
+  // handler in the chain.
   private registeredErrorHandlers: Array<ErrorHandler> = [
+    // Specific: print parse/validation failures using the familiar format.
     (e: unknown, actions) => {
-      if (e instanceof ValidationFailedError) {
-        this.printHelp();
-        console.log();
-        console.log(e.message);
+      if (!(e instanceof ValidationFailedError)) throw e;
+      this.printHelp();
+      console.log();
+      console.log(e.message);
 
-        let currentCommand: InternalCLI<any, any, any, any> = this;
-        for (const cmd of this.commandChain) {
-          const next = currentCommand.registeredCommands[cmd];
-          if (!next) break;
-          currentCommand = next;
-        }
-        const subcommandNames = Object.keys(
-          currentCommand.registeredCommands
-        ).filter((name) => name !== '$0');
-
-        for (const err of e.errors) {
-          console.log(`  - ${err.message}`);
-          if (err instanceof UnknownOptionError) {
-            const suggestion = err.suggestedOptions[0];
-            if (suggestion) {
-              console.log(`    (did you mean '${suggestion}'?)`);
-            }
-            continue;
-          }
-          if (
-            err instanceof UnknownArgumentError &&
-            subcommandNames.length > 0 &&
-            !err.input.startsWith('-')
-          ) {
-            const suggestion = calculateSuggestedString(
-              err.input,
-              subcommandNames
-            );
-            if (suggestion) {
-              console.log(`    (did you mean '${suggestion}'?)`);
-            }
-          }
-        }
-        actions.exit(1);
+      let currentCommand: InternalCLI<any, any, any, any> = this;
+      for (const cmd of this.commandChain) {
+        const next = currentCommand.registeredCommands[cmd];
+        if (!next) break;
+        currentCommand = next;
       }
+      const subcommandNames = Object.keys(
+        currentCommand.registeredCommands
+      ).filter((name) => name !== '$0');
+
+      for (const err of e.errors) {
+        console.log(`  - ${err.message}`);
+        if (err instanceof UnknownOptionError) {
+          const suggestion = err.suggestedOptions[0];
+          if (suggestion) {
+            console.log(`    (did you mean '${suggestion}'?)`);
+          }
+          continue;
+        }
+        if (
+          err instanceof UnknownArgumentError &&
+          subcommandNames.length > 0 &&
+          !err.input.startsWith('-')
+        ) {
+          const suggestion = calculateSuggestedString(
+            err.input,
+            subcommandNames
+          );
+          if (suggestion) {
+            console.log(`    (did you mean '${suggestion}'?)`);
+          }
+        }
+      }
+      actions.exit(1);
+    },
+    // Catch-all: prints the error and help, sets exitCode, and exits. This
+    // preserves the UX previously implemented via a local try/catch in
+    // runCommand, while routing the error through the handler chain so
+    // custom error handlers get a chance to react first.
+    (e: unknown, actions) => {
+      if (typeof process !== 'undefined') process.exitCode = 1;
+      // HandlerExecutionError's toString() already includes the cause chain
+      // on modern Node versions; logging the wrapper gives users the full
+      // context without losing the underlying stack.
+      console.error(e);
+      this.printHelp();
+      actions.exit(1);
     },
   ];
 
@@ -1106,85 +1124,101 @@ export class InternalCLI<
       throw validationFailedError;
     }
 
-    try {
-      if (cmd.requiresCommand) {
-        throw new Error(
-          `${[this.name, ...this.commandChain].join(' ')} requires a command`
-        );
+    // A missing command is a user-facing prompt, not a programmer error.
+    if (cmd.requiresCommand) {
+      return this.reportCommandDiagnostic(
+        `${[this.name, ...this.commandChain].join(' ')} requires a command`,
+        args
+      );
+    }
+    if (cmd.configuration?.handler) {
+      for (const middleware of middlewares) {
+        if (executedMiddleware?.has(middleware)) continue;
+        const middlewareResult = await middleware(args as any);
+        if (
+          middlewareResult !== void 0 &&
+          typeof middlewareResult === 'object'
+        ) {
+          args = middlewareResult as T;
+        }
       }
-      if (cmd.configuration?.handler) {
-        for (const middleware of middlewares) {
-          if (executedMiddleware?.has(middleware)) continue;
-          const middlewareResult = await middleware(args as any);
-          if (
-            middlewareResult !== void 0 &&
-            typeof middlewareResult === 'object'
-          ) {
-            args = middlewareResult as T;
-          }
-        }
-        // Keep ALS context args in sync after middleware transformations
-        const store = contextStorage.getStore();
-        if (store) {
-          store.args = args as Record<string, unknown>;
-        }
+      // Keep ALS context args in sync after middleware transformations
+      const store = contextStorage.getStore();
+      if (store) {
+        store.args = args as Record<string, unknown>;
+      }
+      // Errors thrown from the handler are wrapped in a HandlerExecutionError
+      // so custom error handlers (registered via `.errorHandler()`) can
+      // distinguish them from framework errors. The original error is
+      // preserved on `.cause`. The wrapped error propagates up through
+      // `withErrorHandlers`, which runs the registered handler chain and
+      // then re-throws — matching init hook and parse error behavior.
+      try {
         await cmd.configuration.handler(args, {
           command: cmd as any,
         });
-        return args;
-      } else {
-        // We can treat a command as a subshell if it has subcommands
-        if (Object.keys(cmd.registeredCommands).length > 0) {
-          if (typeof process === 'undefined' || !process.stdout?.isTTY) {
-            // If we're not in a TTY (or in a browser), we can't run an interactive shell...
-            // Maybe we should warn here?
-          } else if (args.unmatched.length > 0) {
-            // If there are unmatched args, we don't run an interactive shell...
-            // this could represent a user misspelling a subcommand so it gets rather confusing.
-            console.warn(
-              `Warning: Unrecognized command or arguments: ${args.unmatched.join(
-                ' '
-              )}`
-            );
-            cmd.printHelp();
-          } else {
-            const shellMod = await getInteractiveShellModule();
-            if (!shellMod.INTERACTIVE_SHELL) {
-              const tui = new shellMod.InteractiveShell(
-                this as unknown as AnyInternalCLI,
-                {
-                  prependArgs: originalArgV,
-                }
-              );
-              await new Promise<void>((res) => {
-                ['SIGINT', 'SIGTERM', 'SIGQUIT'].forEach((s) =>
-                  process?.on(s, () => {
-                    tui.close();
-                    res();
-                  })
-                );
-              });
-            }
-          }
-        }
-        // No subcommands so subshell doesn't make sense
-        // No handler, so nothing to run
-        else {
-          throw new Error(
-            `${[this.name, ...this.commandChain].join(' ')} is not implemented.`
-          );
-        }
+      } catch (cause) {
+        throw new HandlerExecutionError(
+          [this.name, ...this.commandChain].join(' '),
+          { cause }
+        );
       }
-    } catch (e) {
-      // A `.catch()` handler owns error output, so let `withErrorHandlers`
-      // route the error to it.
-      if (this.resolveCatchHandler()) {
-        throw e;
-      }
-      if (typeof process !== 'undefined') process.exitCode = 1;
-      console.error(e);
-      this.printHelp();
+      return args;
     }
+
+    // We can treat a command as a subshell if it has subcommands
+    if (Object.keys(cmd.registeredCommands).length > 0) {
+      if (typeof process === 'undefined' || !process.stdout?.isTTY) {
+        // If we're not in a TTY (or in a browser), we can't run an interactive shell...
+        // Maybe we should warn here?
+      } else if (args.unmatched.length > 0) {
+        // If there are unmatched args, we don't run an interactive shell...
+        // this could represent a user misspelling a subcommand so it gets rather confusing.
+        console.warn(
+          `Warning: Unrecognized command or arguments: ${args.unmatched.join(
+            ' '
+          )}`
+        );
+        cmd.printHelp();
+      } else {
+        const shellMod = await getInteractiveShellModule();
+        if (!shellMod.INTERACTIVE_SHELL) {
+          const tui = new shellMod.InteractiveShell(
+            this as unknown as AnyInternalCLI,
+            {
+              prependArgs: originalArgV,
+            }
+          );
+          await new Promise<void>((res) => {
+            ['SIGINT', 'SIGTERM', 'SIGQUIT'].forEach((s) =>
+              process?.on(s, () => {
+                tui.close();
+                res();
+              })
+            );
+          });
+        }
+      }
+      return args;
+    }
+
+    // No handler and no subcommands, so there is nothing to run.
+    return this.reportCommandDiagnostic(
+      `${[this.name, ...this.commandChain].join(' ')} is not implemented.`,
+      args
+    );
+  }
+
+  /**
+   * Reports a command that cannot run. A `.catch()` handler receives it as
+   * an error; otherwise it prints with help and sets the exit code.
+   */
+  private reportCommandDiagnostic<T>(message: string, args: T): T {
+    const error = new Error(message);
+    if (this.resolveCatchHandler()) throw error;
+    if (typeof process !== 'undefined') process.exitCode = 1;
+    console.error(error);
+    this.printHelp();
     return args;
   }
 
@@ -1512,9 +1546,11 @@ export class InternalCLI<
     } catch (e) {
       // A .catch() handler replaces the default chain. If it returns
       // normally the error is suppressed; if it throws, the error propagates.
+      // It sees what the command handler threw, not the wrapper.
       const catchHandler = this.resolveCatchHandler();
       if (catchHandler) {
-        await catchHandler(e, {
+        const reported = e instanceof HandlerExecutionError ? e.cause : e;
+        await catchHandler(reported, {
           cli: this.resolveTargetCommand() as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
           exit: (c) => {
             if (typeof process !== 'undefined') process.exit(c);
