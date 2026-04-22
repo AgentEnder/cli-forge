@@ -4,7 +4,7 @@
  * - Overload 2: explicit generic parameter
  */
 import { cli } from 'cli-forge';
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 
 const app = cli('test')
   .option('name', { type: 'string' })

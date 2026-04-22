@@ -54,7 +54,7 @@ export const app = cli('builder')
 
 ```typescript
 // build.ts
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { app } from './cli';
 
 export function runBuild() {
@@ -91,7 +91,7 @@ If the subcommand **doesn't need to inherit providers from the root** — i.e. i
 ```typescript
 // build.ts
 import { cli } from 'cli-forge';
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 
 export const build = cli('build')
   .option('target', { type: 'string', required: true })
@@ -129,7 +129,7 @@ Two ways to handle that case:
 
 ```typescript
 // build.ts
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { app } from './cli';
 
 export function runBuild() {
@@ -155,7 +155,7 @@ export const app = cli('app')
 
 ```typescript
 // build.ts
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { app } from './cli';
 
 export function runBuild() {
@@ -194,7 +194,7 @@ The `TestHarness` exposes two APIs for DI tests. Pick `runWithMockedContext` for
 
 ```typescript
 import { TestHarness } from 'cli-forge';
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { afterEach, it, expect } from 'vitest';
 import { app } from './cli';
 
@@ -240,7 +240,7 @@ Both variants accept eager values _or_ `{ factory }` configs — mocked factorie
 
 Providers registered with `lifetime: 'global'` are cached permanently at the module level so they only run once per process. That's the right behavior in production, but it leaks between tests. `TestHarness.clearMockedContexts()` automatically calls `resetGlobalProviders()` for you, so the standard `afterEach(() => TestHarness.clearMockedContexts())` pattern is enough.
 
-If you need to reset the global cache mid-test, both `TestHarness.resetGlobalProviders()` and the raw `resetGlobalProviders` export (from `cli-forge` or `cli-forge/context`) are available.
+If you need to reset the global cache mid-test, both `TestHarness.resetGlobalProviders()` and the raw `resetGlobalProviders` export (from `cli-forge`) are available.
 
 ## Dependency injection and the browser runtime
 
