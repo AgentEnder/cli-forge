@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ConfigurationFiles, cli } from 'cli-forge';
+import { ConfigurationFiles, cli, getCommandContext } from 'cli-forge';
 
 // Demonstrates multi-provider fallback: a project config provider is
 // preferred but has no file on disk, so the user-level fallback provider's
@@ -24,7 +24,7 @@ const app = cli('my-tool', {
       }),
   handler: async () => {
     console.log(`before: user exists=${existsSync(userConfigPath)}`);
-    await app.updateConfig({ theme: 'dark' });
+    await getCommandContext(app).updateConfig({ theme: 'dark' });
 
     console.log(`after: user exists=${existsSync(userConfigPath)}`);
     const written = JSON.parse(readFileSync(userConfigPath, 'utf-8'));

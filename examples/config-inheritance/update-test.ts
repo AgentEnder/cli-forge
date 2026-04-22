@@ -1,4 +1,4 @@
-import { ConfigurationProviders, cli } from 'cli-forge';
+import { ConfigurationProviders, cli, getCommandContext } from 'cli-forge';
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
@@ -18,7 +18,7 @@ const app = cli('config-inheritance', {
     // Update "name" (from app.config.json) and "farewell" (inherited from base via extends)
     // Both should be written to app.config.json since there's only one provider —
     // the provider that resolved is the only write target.
-    await app.updateConfig({
+    await getCommandContext(app).updateConfig({
       name: 'updated-name',
       farewell: 'updated-farewell',
     });

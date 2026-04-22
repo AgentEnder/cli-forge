@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ConfigurationFiles, cli } from 'cli-forge';
+import { ConfigurationFiles, cli, getCommandContext } from 'cli-forge';
 
 // The updater-function form of `updateConfig` reads the current config
 // from the on-disk file before invoking the callback. On the first run
@@ -20,9 +20,11 @@ const app = cli('counter', {
         default: () => configPath,
       }),
   handler: async () => {
+    const ctx = getCommandContext(app);
+
     // First call — no file exists. The updater gets `{}` as current, so
     // `config.count` is undefined and we fall back to 0.
-    await app.updateConfig((config) => {
+    await ctx.updateConfig((config) => {
       const existing = (config as { count?: number }).count ?? 0;
       config.count = existing + 1;
     });
@@ -33,7 +35,7 @@ const app = cli('counter', {
     // Second call — the file now exists at the default path and the
     // updater sees the previously persisted value, so this correctly
     // increments from 1 to 2 without needing any manual plumbing.
-    await app.updateConfig((config) => {
+    await ctx.updateConfig((config) => {
       const existing = (config as { count?: number }).count ?? 0;
       config.count = existing + 1;
     });

@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ConfigurationFiles, cli } from 'cli-forge';
+import { ConfigurationFiles, cli, getCommandContext } from 'cli-forge';
 
 // Simulate a fresh project directory with no config file on disk.
 const tempDir = mkdtempSync(join(tmpdir(), 'init-flow-'));
@@ -22,10 +22,12 @@ const app = cli('my-tool', {
   description:
     'Bootstrap a fresh config file and then update a value in place',
   handler: async () => {
+    const ctx = getCommandContext(app);
+
     // First write: no file exists on disk, so the framework falls through
     // to the `default` path and creates the file.
     console.log(`before init: exists=${existsSync(configPath)}`);
-    await app.updateConfig({ theme: 'dark', lang: 'fr' });
+    await ctx.updateConfig({ theme: 'dark', lang: 'fr' });
 
     const afterInit = JSON.parse(readFileSync(configPath, 'utf-8'));
     console.log(`after init: theme=${afterInit.theme} lang=${afterInit.lang}`);
@@ -34,7 +36,7 @@ const app = cli('my-tool', {
     // file loader reads the existing content from that path, merges the
     // partial update in, and writes it back — so `lang` is preserved
     // without having to pass it through the update.
-    await app.updateConfig({ theme: 'system' });
+    await ctx.updateConfig({ theme: 'system' });
 
     const afterUpdate = JSON.parse(readFileSync(configPath, 'utf-8'));
     console.log(

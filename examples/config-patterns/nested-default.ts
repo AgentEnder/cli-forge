@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ConfigurationProviders, cli } from 'cli-forge';
+import { ConfigurationProviders, cli, getCommandContext } from 'cli-forge';
 
 // A "user-level" default that lives several directories deep — the framework
 // must create the intermediate folders (like `mkdir -p`) before writing.
@@ -23,7 +23,7 @@ const app = cli('my-tool', {
       }),
   handler: async () => {
     console.log(`before: exists=${existsSync(configPath)}`);
-    await app.updateConfig({ theme: 'dark' });
+    await getCommandContext(app).updateConfig({ theme: 'dark' });
 
     console.log(`after: exists=${existsSync(configPath)}`);
     const written = JSON.parse(readFileSync(configPath, 'utf-8'));

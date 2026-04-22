@@ -1,5 +1,5 @@
 import { join } from 'path';
-import { ConfigurationFiles, cli } from 'cli-forge';
+import { ConfigurationFiles, cli, getCommandContext } from 'cli-forge';
 
 // #region init-command
 const app = cli('my-tool', {
@@ -26,7 +26,10 @@ app
   .command('init', {
     description: 'Initialize configuration file with current settings',
     handler: async (args) => {
-      await app.updateConfig({ theme: args.theme, lang: args.lang });
+      await getCommandContext(app).updateConfig({
+        theme: args.theme,
+        lang: args.lang,
+      });
       console.log('Config written to my-tool.config.json');
     },
   })
@@ -37,7 +40,7 @@ app
         .option('value', { type: 'string', required: true }),
     description: 'Update a single config value',
     handler: async (args) => {
-      await app.updateConfig({
+      await getCommandContext(app).updateConfig({
         [args.key]: args.value,
       } as Partial<{ theme: string; lang: string }>);
       console.log(`Set ${args.key} = ${args.value}`);

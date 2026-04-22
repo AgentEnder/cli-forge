@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { ConfigurationFiles, cli } from 'cli-forge';
+import { ConfigurationFiles, cli, getCommandContext } from 'cli-forge';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'update-usage-'));
 
@@ -16,11 +16,13 @@ const app = cli('my-tool', {
       }),
   // #region update-config
   handler: async (args) => {
+    const ctx = getCommandContext(app);
+
     // Partial update — only the specified keys change
-    await app.updateConfig({ theme: 'dark' });
+    await ctx.updateConfig({ theme: 'dark' });
 
     // Updater function — read-modify-write
-    await app.updateConfig((config) => {
+    await ctx.updateConfig((config) => {
       config.lang = config.lang === 'en' ? 'fr' : 'en';
     });
 

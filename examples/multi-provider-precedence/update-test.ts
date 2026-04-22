@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { ConfigurationProviders, cli } from 'cli-forge';
+import { ConfigurationProviders, cli, getCommandContext } from 'cli-forge';
 
 const appConfigPath = join(__dirname, 'app.config.json');
 const packageJsonPath = join(__dirname, 'package.json');
@@ -19,7 +19,7 @@ const app = cli('multi-provider', {
       .config(ConfigurationProviders.JsonFile('app.config.json')),
   handler: async () => {
     // Update "greeting" (owned by JsonFile) and "farewell" (owned by PackageJson)
-    await app.updateConfig({
+    await getCommandContext(app).updateConfig({
       greeting: 'updated-greeting',
       farewell: 'updated-farewell',
     });

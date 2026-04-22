@@ -159,7 +159,7 @@ import { ConfigurationFiles } from 'cli-forge';
 
 **What your users see:** Commands that persist settings to the config file. Changes survive between invocations.
 
-**How to build it:** Call `app.updateConfig()` from any command handler:
+**How to build it:** Call `getCommandContext(app).updateConfig()` from any command handler. The context is scoped to the active invocation, so writes land on the same file the values were read from (or the provider's `default` path when no file exists):
 
 <%= example('config-patterns').region('update-config') %>
 
