@@ -11,6 +11,7 @@ import {
 } from '@cli-forge/parser';
 import { InternalCLI } from './internal-cli';
 import { cli, HandlerExecutionError } from './public-api';
+import { getCommandContext } from './context';
 import type { PromptProvider } from './prompt-types';
 
 const ORIGINAL_CONSOLE_LOG = console.log;
@@ -3765,9 +3766,10 @@ describe('cliForge', () => {
       setFileSystemProvider(originalFs);
     });
 
-    // These tests exercise the `app.updateConfig()` flow the way real users
-    // call it: from inside a command handler, after `forge()` has run the
-    // root builder (which is where config providers get registered).
+    // These tests exercise the `getCommandContext(app).updateConfig()` flow
+    // the way real users call it: from inside a command handler, after
+    // `forge()` has run the root builder (which is where config providers
+    // get registered).
 
     it('updates an existing config file resolved from cwd', async () => {
       fs.writeFileSync(
@@ -3783,7 +3785,7 @@ describe('cliForge', () => {
               filename: 'app.config.json',
             }),
         handler: async () => {
-          await app.updateConfig({ theme: 'dark', lang: 'fr' });
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
         },
       });
 
@@ -3804,7 +3806,7 @@ describe('cliForge', () => {
               default: '/root/app.config.json',
             }),
         handler: async () => {
-          await app.updateConfig({ theme: 'dark', lang: 'fr' });
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
         },
       });
 
@@ -3831,7 +3833,7 @@ describe('cliForge', () => {
               },
             }),
         handler: async () => {
-          await app.updateConfig({ theme: 'dark' });
+          await getCommandContext(app).updateConfig({ theme: 'dark' });
         },
       });
 
@@ -3858,8 +3860,8 @@ describe('cliForge', () => {
               default: '/root/app.config.json',
             }),
         handler: async () => {
-          await app.updateConfig({ theme: 'dark', lang: 'fr' });
-          await app.updateConfig({ theme: 'system' });
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
+          await getCommandContext(app).updateConfig({ theme: 'system' });
         },
       });
 
@@ -3881,7 +3883,7 @@ describe('cliForge', () => {
               default: '/root/app.config.json',
             }),
         handler: async () => {
-          await app.updateConfig((config) => {
+          await getCommandContext(app).updateConfig((config) => {
             const prev = (config as { count?: number }).count ?? 0;
             config.count = prev + 5;
           });
@@ -3909,7 +3911,7 @@ describe('cliForge', () => {
             }),
         handler: async () => {
           try {
-            await app.updateConfig({ theme: 'dark' });
+            await getCommandContext(app).updateConfig({ theme: 'dark' });
           } catch (e) {
             captured = e;
           }

@@ -1,5 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/**
+ * Writes configuration values through the CLI's registered providers.
+ * Accepts either a partial object (values routed per-key to their owning
+ * provider) or an updater callback that mutates a proxy of the current
+ * merged config. Available on {@link ForgeContextData} so the command
+ * context can delegate `updateConfig` to the parser without importing it.
+ */
+export type UpdateConfigFn = (
+  valuesOrUpdater: Record<string, unknown> | ((current: any) => void)
+) => Promise<void>;
+
 export interface ForgeContextData {
   args: Record<string, unknown>;
   commandChain: string[];
@@ -22,6 +33,13 @@ export interface ForgeContextData {
   handlerPhase: boolean;
   /** Keys whose factories are currently being resolved — used for cycle detection */
   resolving: Set<string>;
+  /**
+   * Backing implementation for `context.updateConfig()`. Set by `forge()`
+   * and the SDK path to delegate to the active parser's aggregate
+   * provider. Left undefined in contexts without a parser (e.g. mocked
+   * test contexts that don't opt in); calling `updateConfig` then throws.
+   */
+  updateConfig?: UpdateConfigFn;
 }
 
 export const contextStorage = new AsyncLocalStorage<ForgeContextData | undefined>();

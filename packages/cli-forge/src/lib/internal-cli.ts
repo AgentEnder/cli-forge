@@ -1407,6 +1407,12 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: true,
         resolving: new Set(),
+        // Route context.updateConfig() through the root parser — the SDK
+        // shares the same parser tree as forge(), so provenance and
+        // default-path resolution line up with what the user would see
+        // if they ran the CLI from argv.
+        updateConfig: (valuesOrUpdater) =>
+          this.parser.updateConfig(valuesOrUpdater as any),
       };
       for (const providerNode of providerChain) {
         for (const [key, reg] of providerNode.registeredProviders) {
@@ -1674,6 +1680,11 @@ export class InternalCLI<
     >;
   }
 
+  /**
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`. Retained
+   * as a thin wrapper so existing handlers keep working while callers
+   * migrate to the context-scoped form.
+   */
   async updateConfig(values: Partial<TArgs>): Promise<void>;
   async updateConfig(
     updater: ConfigurationFiles.ConfigUpdater<TArgs>
@@ -1683,7 +1694,13 @@ export class InternalCLI<
       | Partial<TArgs>
       | ConfigurationFiles.ConfigUpdater<TArgs>
   ): Promise<void> {
-    return this.parser.updateConfig(valuesOrUpdater as any);
+    // Route through the running command's context so writes use the same
+    // provenance/default-path resolution as `ctx.updateConfig`. Must be
+    // called inside a handler — `getCommandContext` will throw otherwise,
+    // which matches the old behavior when no parser state was available.
+    return getCommandContext(
+      this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>
+    ).updateConfig(valuesOrUpdater as any);
   }
 
   /**
@@ -2194,6 +2211,8 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: false,
         resolving: new Set(),
+        updateConfig: (valuesOrUpdater) =>
+          this.parser.updateConfig(valuesOrUpdater as any),
       };
 
       // Register providers into context

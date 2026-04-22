@@ -764,15 +764,20 @@ export interface CLI<
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 
   /**
-   * Updates configuration by routing each key to its owning provider.
+   * Writes configuration values by routing each key to its owning provider.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`. The
+   * context-scoped form tracks per-invocation config-file resolution so
+   * writes land on the exact file that produced the current values; this
+   * CLI-level shortcut just forwards to the context at call time.
    *
    * @param values Partial configuration to write.
    */
   updateConfig(values: Partial<TArgs>): Promise<void>;
   /**
-   * Updates configuration via an updater function. The current merged
-   * configuration is passed via a proxy that tracks which properties are set.
-   * Only properties set during the callback are written back.
+   * Writes configuration via an updater callback.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    *
    * @param updater Function that receives the current config and mutates it.
    */
