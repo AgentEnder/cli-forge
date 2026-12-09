@@ -34,6 +34,8 @@ Pass a callback to `.version()` for custom version formatting. The `VersionConte
 
 Chain `.version(string)` before `.version(callback)` to set the version string that `renderDefaultVersion()` returns. Without a string override, it defaults to the nearest `package.json` version.
 
+Like help callbacks, version callbacks and string overrides propagate down the command tree. `my-tool plugin --version` uses the `plugin` command's own `.version()` setting if it has one, and otherwise the closest ancestor's. The `cli` in the context is the command being asked for its version.
+
 ## Disabling --help or --version
 
 Pass `false` to suppress help or version output:
@@ -139,4 +141,4 @@ The catch handler receives:
 | `context.exit(code?)` | Exit the process. Prefer this over `process.exit` for interactive shell support. |
 | `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output. |
 
-When a `.catch()` handler is registered, it replaces the default validation error handler entirely. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` returns. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.
+When a `.catch()` handler is registered, it replaces the default validation error handler entirely. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` resolves with the arguments parsed before the error. Those arguments may be incomplete, for example missing a required option. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.

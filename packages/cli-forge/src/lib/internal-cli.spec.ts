@@ -2168,6 +2168,18 @@ describe('cliForge', () => {
       expect(handlerRan).toBe(true);
       expect(getOutput()).toBe('');
     });
+
+    it('should hide disabled builtins from grouped option blocks', async () => {
+      const { getOutput } = mockConsoleLog();
+      const app = cli('test')
+        .option('verbose', { type: 'boolean' })
+        .group('Global', ['help', 'version', 'verbose'])
+        .version(false);
+      app.printHelp();
+      expect(getOutput()).toContain('--help');
+      expect(getOutput()).toContain('--verbose');
+      expect(getOutput()).not.toContain('--version');
+    });
   });
 
   describe('version customization', () => {
@@ -2201,6 +2213,52 @@ describe('cliForge', () => {
       const { getOutput } = mockConsoleLog();
       await cli('test').version('1.2.3').forge(['--version']);
       expect(getOutput()).toBe('1.2.3');
+    });
+
+    it('should use a subcommand version string override', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version('1.0.0')
+        .command('plugin', {
+          builder: (argv) => argv.version('2.0.0'),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('2.0.0');
+    });
+
+    it('should use a subcommand version callback with the resolved cli', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version('1.0.0')
+        .command('plugin', {
+          builder: (argv) =>
+            argv.version(
+              ({ cli, renderDefaultVersion }) =>
+                `${cli.name} ${renderDefaultVersion()}`
+            ),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('plugin 1.0.0');
+    });
+
+    it('should inherit the parent version callback in subcommands', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version(() => 'root-version')
+        .command('plugin', {
+          builder: (argv) => argv,
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('root-version');
     });
   });
 
@@ -2314,6 +2372,42 @@ describe('cliForge', () => {
         })
         .forge([]);
       expect(getOutput()).toContain('Error! Usage: test');
+    });
+
+    it('should resolve forge() with the args parsed so far when suppressed', async () => {
+      mockConsoleLog();
+      const result = await cli('test')
+        .option('name', { type: 'string', required: true })
+        .option('count', { type: 'number' })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['--count', '3']);
+      expect(result).toBeDefined();
+      expect(result.count).toBe(3);
+    });
+
+    it('should hide disabled builtins in catch renderDefaultHelp', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version(false)
+        .option('name', { type: 'string', required: true })
+        .catch((_error, { renderDefaultHelp }) => {
+          console.log(renderDefaultHelp());
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge([]);
+      expect(getOutput()).toContain('--help');
+      expect(getOutput()).not.toContain('--version');
     });
   });
 });

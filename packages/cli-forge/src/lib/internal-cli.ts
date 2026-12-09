@@ -716,15 +716,9 @@ export class InternalCLI<
    * help callback. Returns undefined if none is found.
    */
   private resolveHelpCallback(): HelpCallback<TArgs> | undefined {
-    const cmd = this.resolveTargetCommand();
-    let current: InternalCLI<any, any, any, any> | undefined = cmd;
-    while (current) {
-      if (current._helpCallback) {
-        return current._helpCallback;
-      }
-      current = current._parent;
-    }
-    return undefined;
+    return this.resolveTargetCommand().findInAncestors(
+      (cmd) => cmd._helpCallback
+    );
   }
 
   /**
@@ -849,10 +843,10 @@ export class InternalCLI<
     // These run with the resolved command so per-command disabling and
     // custom callbacks are naturally in scope.  They take priority over
     // validation errors so that `my-app --required-opt --help` still works.
-    // We call version/help on `this` (root) so the full command chain is
-    // available for rendering, but check the resolved `cmd`'s disabled state.
+    // Version runs on the resolved `cmd`. Help runs on `this` (root) so the
+    // full command chain is available for rendering.
     if (args.version && !cmd._versionDisabled) {
-      this.versionHandler(args as any);
+      cmd.versionHandler(args as any);
       return args;
     }
     if (args.help && !cmd._helpDisabled) {
@@ -1186,9 +1180,29 @@ export class InternalCLI<
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   }
 
+  /**
+   * Walks from this command up the parent chain and returns the first
+   * value `pick` yields.
+   */
+  private findInAncestors<T>(
+    pick: (cmd: InternalCLI<any, any, any, any>) => T | undefined
+  ): T | undefined {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    let current: InternalCLI<any, any, any, any> | undefined = this;
+    while (current) {
+      const value = pick(current);
+      if (value !== undefined) {
+        return value;
+      }
+      current = current._parent;
+    }
+    return undefined;
+  }
+
   private defaultVersionString(): string {
-    if (this._versionOverride) {
-      return this._versionOverride;
+    const override = this.findInAncestors((cmd) => cmd._versionOverride);
+    if (override) {
+      return override;
     }
     let mainFile = typeof require !== 'undefined' ? require?.main?.filename : undefined;
     mainFile ??= getCallingFile();
@@ -1203,36 +1217,50 @@ export class InternalCLI<
     }
   }
 
+  /**
+   * Prints the version for this command. The callback and string override
+   * come from this command or its nearest ancestor that sets them.
+   */
   private versionHandler(args?: Partial<TArgs>) {
-    if (this._versionCallback) {
+    const callback = this.findInAncestors((cmd) => cmd._versionCallback);
+    if (callback) {
       const context: VersionContext<TArgs> = {
         cli: this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
         args: args ?? ({} as Partial<TArgs>),
         renderDefaultVersion: () => this.defaultVersionString(),
       };
-      console.log(this._versionCallback(context));
+      console.log(callback(context));
       return;
     }
     console.log(this.defaultVersionString());
   }
 
-  private async withErrorHandlers<T>(cb: () => T): Promise<Awaited<T>> {
+  /**
+   * Runs `cb` and routes any error to the `.catch()` handler or the default
+   * handler chain.
+   *
+   * @param suppressedResult Value to resolve with when a `.catch()` handler
+   * suppresses the error.
+   */
+  private async withErrorHandlers<T>(
+    suppressedResult: Awaited<T>,
+    cb: () => T
+  ): Promise<Awaited<T>> {
     try {
       return await cb();
     } catch (e) {
-      // If a .catch() handler is registered, use it instead of the default
-      // error handler chain. Follows Promise.catch semantics: if the handler
-      // returns normally the error is suppressed; if it rethrows, it propagates.
+      // A .catch() handler replaces the default chain. If it returns
+      // normally the error is suppressed; if it throws, the error propagates.
       if (this._catchHandler) {
         this._catchHandler(e, {
           cli: this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
           exit: (c) => {
             if (typeof process !== 'undefined') process.exit(c);
           },
-          renderDefaultHelp: () => formatHelp(this as AnyInternalCLI),
+          renderDefaultHelp: () =>
+            formatHelp(this as AnyInternalCLI, this.getDisabledBuiltinKeys()),
         });
-        // Handler returned normally — suppress the error.
-        return undefined as Awaited<T>;
+        return suppressedResult;
       }
 
       for (const handler of this.registeredErrorHandlers) {
@@ -1334,8 +1362,11 @@ export class InternalCLI<
    * @param args argv. Defaults to process.argv.slice(2)
    * @returns Promise that resolves when the handler completes.
    */
-  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) =>
-    this.withErrorHandlers(async () => {
+  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) => {
+    // Accumulates parsed values across command levels. Also returned when a
+    // `.catch()` handler suppresses an error.
+    const mergedArgs: any = {};
+    return this.withErrorHandlers(mergedArgs as TArgs, async () => {
       let argv: TArgs & { help?: boolean; version?: boolean };
       let validationFailedError: ValidationFailedError<TArgs> | undefined;
 
@@ -1376,7 +1407,6 @@ export class InternalCLI<
       let currentArgs = [...args];
       // eslint-disable-next-line @typescript-eslint/no-this-alias
       let currentCmd: AnyInternalCLI = this;
-      const mergedArgs: any = {};
       const executedMiddleware = new Set<(args: any) => void>();
 
        
@@ -1602,6 +1632,7 @@ export class InternalCLI<
       });
       return finalArgV as TArgs;
     });
+  };
 
   getParser() {
     return this.parser.asReadonly();

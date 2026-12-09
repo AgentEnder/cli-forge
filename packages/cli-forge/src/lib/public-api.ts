@@ -131,7 +131,7 @@ export type HelpCallback<TArgs extends ParsedArgs = ParsedArgs> = (
  * Context object passed to version callbacks.
  */
 export interface VersionContext<TArgs extends ParsedArgs = ParsedArgs> {
-  /** The CLI instance. */
+  /** The CLI instance for the command whose version was requested. */
   cli: CLI<TArgs, any, any, any>;
   /** The parsed arguments at the time --version was invoked (partial — parse may not have succeeded). */
   args: Partial<TArgs>;
@@ -151,7 +151,9 @@ export type VersionCallback<TArgs extends ParsedArgs = ParsedArgs> = (
 /**
  * Callback for handling errors during CLI execution, similar to `Promise.catch()`.
  *
- * - If the handler returns normally, the error is **suppressed** and `forge()` returns.
+ * - If the handler returns normally, the error is **suppressed** and `forge()`
+ *   resolves with the args parsed before the error. These may be incomplete,
+ *   for example missing a required option.
  * - If the handler rethrows (or throws a new error), the error **propagates** to the caller.
  *
  * When registered, this replaces the default validation-error handler entirely.
@@ -1005,8 +1007,8 @@ export interface CLI<
   /**
    * Registers an error handler that replaces the default validation-error behavior
    * (which prints help + error messages and exits). Works like `Promise.catch()`:
-   * if the handler returns normally, the error is suppressed and `forge()` returns.
-   * If the handler rethrows (or throws a new error), the error propagates.
+   * if the handler returns normally, the error is suppressed and `forge()` resolves
+   * with the args parsed before the error. If the handler rethrows (or throws a new error), the error propagates.
    */
   catch(handler: CatchHandler<TArgs>): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 

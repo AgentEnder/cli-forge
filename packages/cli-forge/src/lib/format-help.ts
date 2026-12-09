@@ -83,7 +83,8 @@ export function formatHelp(
   help.push(...getOptionBlock('Options', nonpositionalOptions, command.parser));
 
   for (const { label, keys } of groupedOptions) {
-    help.push(...getOptionBlock(label, keys, command.parser));
+    const visibleKeys = keys.filter((c) => !hiddenKeys?.has(c.key));
+    help.push(...getOptionBlock(label, visibleKeys, command.parser));
   }
 
   const configOnlyOptions = Object.values(
@@ -146,7 +147,9 @@ export function renderOptionHelpText(
   displayKey: string
 ): string {
   const parts = getOptionParts(option);
-  const defaultText = `  --${displayKey}${parts.length ? ' - ' : ''}${parts.join(' ')}`;
+  const defaultText = `  --${displayKey}${
+    parts.length ? ' - ' : ''
+  }${parts.join(' ')}`;
   if (option.formatHelpText) {
     return option.formatHelpText(option as any, defaultText);
   }
@@ -324,12 +327,13 @@ function getOptionBlock(
   for (const option of options) {
     const displayKey = parser.getDisplayKey(option.key);
     const aliases = getDisplayAliases(option, displayKey);
+    const { formatHelpText } = option;
     entries.push({
       flagColumn: buildFlagColumn(displayKey, aliases),
       parts: getOptionParts(option),
       indent: 0,
-      customRender: option.formatHelpText
-        ? (_defaultText) => option.formatHelpText!(option as any, _defaultText)
+      customRender: formatHelpText
+        ? (defaultText) => formatHelpText(option as any, defaultText)
         : undefined,
     });
     for (const { key, config } of getPropertyEntries(option)) {
