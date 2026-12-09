@@ -1405,12 +1405,10 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: true,
         resolving: new Set(),
-        // Route context.updateConfig() through the root parser — the SDK
-        // shares the same parser tree as forge(), so provenance and
-        // default-path resolution line up with what the user would see
-        // if they ran the CLI from argv.
+        // Write through the parser this invocation parsed with. Builders
+        // ran on the clone, so its parser holds their config providers.
         updateConfig: (valuesOrUpdater) =>
-          this.parser.updateConfig(valuesOrUpdater as any),
+          cmd.parser.updateConfig(valuesOrUpdater as any),
       };
       for (const providerNode of providerChain) {
         for (const [key, reg] of providerNode.registeredProviders) {
@@ -1689,9 +1687,11 @@ export class InternalCLI<
   }
 
   /**
-   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`. Retained
-   * as a thin wrapper so existing handlers keep working while callers
-   * migrate to the context-scoped form.
+   * Inside a running command this writes through that invocation's
+   * parser, like `getCommandContext(cli).updateConfig(...)`. Outside one
+   * it writes through this CLI's parser.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    */
   async updateConfig(values: Partial<TArgs>): Promise<void>;
   async updateConfig(
@@ -1702,13 +1702,11 @@ export class InternalCLI<
       | Partial<TArgs>
       | ConfigurationFiles.ConfigUpdater<TArgs>
   ): Promise<void> {
-    // Route through the running command's context so writes use the same
-    // provenance/default-path resolution as `ctx.updateConfig`. Must be
-    // called inside a handler — `getCommandContext` will throw otherwise,
-    // which matches the old behavior when no parser state was available.
-    return getCommandContext(
-      this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>
-    ).updateConfig(valuesOrUpdater as any);
+    const activeUpdate = contextStorage.getStore()?.updateConfig;
+    if (activeUpdate) {
+      return activeUpdate(valuesOrUpdater as any);
+    }
+    return this.parser.updateConfig(valuesOrUpdater as any);
   }
 
   /**

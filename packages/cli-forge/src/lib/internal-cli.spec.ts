@@ -4018,3 +4018,52 @@ describe('conflicts and implies with boolean options', () => {
     expect(errors).toEqual(expected);
   });
 });
+
+describe('config writes outside forge()', () => {
+  const originalFs = getFileSystemProvider();
+  const originalEnv = getEnvironmentProvider();
+  let fs: MemoryFileSystemProvider;
+
+  beforeEach(() => {
+    fs = new MemoryFileSystemProvider();
+    setFileSystemProvider(fs);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/work' }));
+  });
+
+  afterEach(() => {
+    setFileSystemProvider(originalFs);
+    setEnvironmentProvider(originalEnv);
+  });
+
+  it('lets CLI.updateConfig run without a running command', async () => {
+    fs.files['/work/tool.json'] = JSON.stringify({ theme: 'light' });
+    const app = cli('app')
+      .option('theme', { type: 'string' })
+      .config(ConfigurationFiles.getJsonFileConfigLoader('tool.json'));
+
+    await app.updateConfig({ theme: 'dark' });
+
+    expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({ theme: 'dark' });
+  });
+
+  it('writes SDK context updates through providers from the command builder', async () => {
+    const app = cli('app').command('init', {
+      builder: (cmd) =>
+        cmd
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'tool.json',
+            default: '/home/user/tool.json',
+          }),
+      handler: async () => {
+        await getCommandContext(app).updateConfig({ theme: 'dark' });
+      },
+    });
+
+    await app.sdk().init([]);
+
+    expect(JSON.parse(fs.files['/home/user/tool.json'])).toEqual({
+      theme: 'dark',
+    });
+  });
+});
