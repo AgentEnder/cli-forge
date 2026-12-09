@@ -736,6 +736,16 @@ export class InternalCLI<
   }
 
   /**
+   * Finds the `.catch()` handler for the resolved command, falling back to
+   * the nearest ancestor that registered one.
+   */
+  private resolveCatchHandler(): CatchHandler<TArgs> | undefined {
+    return this.resolveTargetCommand().findInAncestors(
+      (cmd) => cmd._catchHandler
+    );
+  }
+
+  /**
    * Walks the resolved command chain and then parent chain to find a custom
    * help callback. Returns undefined if none is found.
    */
@@ -954,6 +964,11 @@ export class InternalCLI<
         }
       }
     } catch (e) {
+      // A `.catch()` handler owns error output, so let `withErrorHandlers`
+      // route the error to it.
+      if (this.resolveCatchHandler()) {
+        throw e;
+      }
       if (typeof process !== 'undefined') process.exitCode = 1;
       console.error(e);
       this.printHelp();
@@ -1275,9 +1290,10 @@ export class InternalCLI<
     } catch (e) {
       // A .catch() handler replaces the default chain. If it returns
       // normally the error is suppressed; if it throws, the error propagates.
-      if (this._catchHandler) {
-        await this._catchHandler(e, {
-          cli: this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      const catchHandler = this.resolveCatchHandler();
+      if (catchHandler) {
+        await catchHandler(e, {
+          cli: this.resolveTargetCommand() as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
           exit: (c) => {
             if (typeof process !== 'undefined') process.exit(c);
           },

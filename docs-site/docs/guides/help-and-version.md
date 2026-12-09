@@ -129,13 +129,13 @@ Add a `formatHelpText` callback to any option to customize how that specific opt
 
 <%= example('help-customization').region('options') %>
 
-The callback receives the option's configuration object and the default text string. Return the replacement line for that option in the help output. Options without `formatHelpText` render normally.
+The callback receives the option's configuration object and the default text string. Return the replacement line for that option in the help output. Options without `formatHelpText` render normally. Properties of `object` options accept `formatHelpText` too, at any nesting depth.
 
 When a help callback calls `option.renderHelpText()`, per-option `formatHelpText` overrides are automatically applied.
 
 ## Error handling with .catch()
 
-By default, CLI Forge prints help text and error details when validation fails (e.g., a required option is missing). Use `.catch()` to replace this behavior, similar to how `Promise.catch()` works:
+By default, CLI Forge prints help text and error details when validation fails (e.g., a required option is missing) or a command handler throws. Use `.catch()` to replace this behavior, similar to how `Promise.catch()` works:
 
 <%= example('help-customization').region('catch') %>
 
@@ -148,4 +148,6 @@ The catch handler receives:
 | `context.exit(code?)`         | Exit the process. Prefer this over `process.exit` for interactive shell support. |
 | `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output.      |
 
-When a `.catch()` handler is registered, it replaces the whole error-handler chain. That covers the default validation error handler and any handlers added with `.errorHandler()`. Async handlers are awaited. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` resolves with the arguments parsed before the error. Those arguments may be incomplete, for example missing a required option. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.
+When a `.catch()` handler is registered, it replaces the whole error-handler chain. That covers validation errors, errors thrown by command handlers, the default validation error handler and any handlers added with `.errorHandler()`. Async handlers are awaited.
+
+Like help callbacks, catch handlers propagate down the command tree. A subcommand's own `.catch()` handles its errors, and a subcommand without one uses its closest ancestor's. The `cli` in the context is the command that was running. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` resolves with the arguments parsed before the error. Those arguments may be incomplete, for example missing a required option. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.

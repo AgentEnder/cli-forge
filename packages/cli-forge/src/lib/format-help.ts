@@ -319,8 +319,8 @@ function getOptionBlock(
   }
 
   // Collect all entries (options + their property sub-entries) into a flat list.
-  // Options with a custom `formatHelpText` get a `customRender` function that
-  // replaces the standard aligned rendering for that entry.
+  // Options and properties with a custom `formatHelpText` get a `customRender`
+  // function that replaces the standard aligned rendering for that entry.
   const entries: Array<{
     flagColumn: string;
     parts: string[];
@@ -341,10 +341,14 @@ function getOptionBlock(
         : undefined,
     });
     for (const { key, config } of getPropertyEntries(option)) {
+      const propertyFormatHelpText = config.formatHelpText;
       entries.push({
         flagColumn: `--${key}`,
         parts: getOptionParts(config),
         indent: 2,
+        customRender: propertyFormatHelpText
+          ? (defaultText) => propertyFormatHelpText(config as any, defaultText)
+          : undefined,
       });
     }
   }

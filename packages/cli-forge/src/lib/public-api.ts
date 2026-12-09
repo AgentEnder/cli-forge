@@ -156,14 +156,16 @@ export type VersionCallback<TArgs extends ParsedArgs = ParsedArgs> = (
  *   for example missing a required option.
  * - If the handler rethrows (or throws a new error), the error **propagates** to the caller.
  *
- * When registered, this replaces the whole error-handler chain: the default
+ * When registered, this receives validation errors and errors thrown by command
+ * handlers, and replaces the whole error-handler chain: the default
  * validation-error handler and any handlers added with `.errorHandler()`.
- * Async handlers are awaited.
+ * Async handlers are awaited. A subcommand without its own handler uses its
+ * closest ancestor's.
  */
 export type CatchHandler<TArgs extends ParsedArgs = ParsedArgs> = (
   error: unknown,
   context: {
-    /** The CLI instance. */
+    /** The CLI instance for the command that was running. */
     cli: CLI<TArgs, any, any, any>;
     /**
      * Exit the process with the given code. Prefer using this helper over
@@ -1013,6 +1015,9 @@ export interface CLI<
    * and exits) and any handlers added with `.errorHandler()`. Works like `Promise.catch()`:
    * if the handler returns normally, the error is suppressed and `forge()` resolves
    * with the args parsed before the error. If the handler rethrows (or throws a new error), the error propagates.
+   *
+   * Receives validation errors and errors thrown by command handlers. Subcommands
+   * without their own `.catch()` use their closest ancestor's.
    */
   catch(handler: CatchHandler<TArgs>): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 

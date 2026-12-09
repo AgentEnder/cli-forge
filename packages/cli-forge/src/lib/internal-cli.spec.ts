@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { ValidationFailedError } from '@cli-forge/parser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InternalCLI } from './internal-cli';
 import { cli } from './public-api';
 import type { PromptProvider } from './prompt-types';
@@ -2357,6 +2358,36 @@ describe('cliForge', () => {
       expect(output).toContain('[CUSTOM]');
       expect(output).toContain('A foo option');
     });
+
+    it('should use formatHelpText on object properties, including nested ones', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('config', {
+          type: 'object',
+          properties: {
+            host: {
+              type: 'string',
+              description: 'Host name',
+              formatHelpText: (_option, defaultText) =>
+                `${defaultText} [CUSTOM HOST]`,
+            },
+            db: {
+              type: 'object',
+              properties: {
+                url: {
+                  type: 'string',
+                  formatHelpText: () => '    CUSTOM DB URL',
+                },
+              },
+            },
+          },
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('    --config.host - Host name [CUSTOM HOST]');
+      expect(output).toContain('    CUSTOM DB URL');
+      expect(output).not.toContain('--config.db.url');
+    });
   });
 
   describe('help context options', () => {
@@ -2495,6 +2526,79 @@ describe('cliForge', () => {
         .forge([]);
       expect(catchRan).toBe(true);
       expect(errorHandlerRan).toBe(false);
+    });
+
+    it('should route command handler errors to the catch handler', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let caught: unknown;
+      await cli('test')
+        .catch((error) => {
+          caught = error;
+        })
+        .command('$0', {
+          handler: () => {
+            throw new Error('boom');
+          },
+        })
+        .forge([]);
+      expect((caught as Error).message).toBe('boom');
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+      errorSpy.mockRestore();
+    });
+
+    it('should propagate async handler errors when the catch handler rethrows', async () => {
+      await expect(
+        cli('test')
+          .catch((error) => {
+            throw error;
+          })
+          .command('$0', {
+            handler: async () => {
+              throw new Error('async boom');
+            },
+          })
+          .forge([])
+      ).rejects.toThrow('async boom');
+    });
+
+    it('should use the catch handler registered on the resolved subcommand', async () => {
+      let rootCaught = false;
+      let childCaught: unknown;
+      await cli('test')
+        .catch(() => {
+          rootCaught = true;
+        })
+        .command('sub', {
+          builder: (argv) =>
+            argv
+              .option('key', { type: 'string', required: true })
+              .catch((error) => {
+                childCaught = error;
+              }),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['sub']);
+      expect(childCaught).toBeInstanceOf(ValidationFailedError);
+      expect(rootCaught).toBe(false);
+    });
+
+    it('should fall back to an ancestor catch handler for subcommands', async () => {
+      let rootCaught: unknown;
+      await cli('test')
+        .catch((error) => {
+          rootCaught = error;
+        })
+        .command('sub', {
+          builder: (argv) => argv.option('key', { type: 'string', required: true }),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['sub']);
+      expect(rootCaught).toBeInstanceOf(ValidationFailedError);
     });
 
     it('should provide renderDefaultHelp in catch context', async () => {
