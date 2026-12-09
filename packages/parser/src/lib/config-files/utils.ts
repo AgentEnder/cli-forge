@@ -10,7 +10,7 @@ export function traverseForFile(
   let current = searchDir;
   while (prev !== current) {
     prev = current;
-    const testPath = fs.join(current, configFileName);
+    const testPath = fs.resolve(current, configFileName);
     if (fs.existsSync(testPath)) {
       return testPath;
     } else {
