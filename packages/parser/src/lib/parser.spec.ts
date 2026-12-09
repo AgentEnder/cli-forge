@@ -2049,4 +2049,99 @@ describe('config `default` locations', () => {
     await p.resolveConfigDefaults();
     expect(p.parse([]).theme).toBe('dark');
   });
+
+  it('retries an async default after it rejects', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    let calls = 0;
+    const p = userTool(async () => {
+      calls++;
+      if (calls === 1) throw new Error('HOME unset');
+      return '/home/.config/tool.json';
+    });
+
+    await expect(p.resolveConfigDefaults()).rejects.toThrow('HOME unset');
+    await p.resolveConfigDefaults();
+
+    expect(p.parse([]).theme).toBe('dark');
+    expect(calls).toBe(2);
+  });
+
+  it('reads a default file for a read-only provider', () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    const readOnly: ConfigurationProvider<any> = {
+      resolve: () => undefined,
+      load: (file) => JSON.parse(fs.readFileSync(file as string)),
+    };
+
+    const args = parser()
+      .option('theme', { type: 'string' })
+      .config(readOnly, { default: '/home/.config/tool.json' })
+      .parse([]);
+
+    expect(args.theme).toBe('dark');
+  });
+
+  describe('inside a registered aggregate', () => {
+    const nestedTool = (defaultPath: DefaultConfig) =>
+      parser()
+        .option('theme', { type: 'string' })
+        .config(
+          new AggregateConfigProvider<any>([
+            {
+              provider: new JsonFileConfigLoader({ filename: 'tool.json' }),
+              default: defaultPath,
+            },
+          ])
+        );
+
+    it('reads the nested default file', () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      expect(nestedTool('/home/.config/tool.json').parse([]).theme).toBe(
+        'dark'
+      );
+    });
+
+    it('creates the nested default file on a fresh write', async () => {
+      await nestedTool('/home/.config/tool.json').updateConfig({
+        theme: 'dark',
+      });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+    });
+
+    it('writes keys read from the nested default file back to it', async () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      await nestedTool('/home/.config/tool.json').updateConfig((config) => {
+        config.theme = 'light';
+      });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'light' });
+    });
+
+    it('resolves a nested async default', async () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+      const p = nestedTool(async () => '/home/.config/tool.json');
+
+      await p.resolveConfigDefaults();
+
+      expect(p.parse([]).theme).toBe('dark');
+    });
+
+    it('does not read a default while following extends', () => {
+      fs.files['/work/tool.json'] = JSON.stringify({
+        extends: '/elsewhere',
+        lang: 'en',
+      });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      const args = nestedTool('/home/.config/tool.json')
+        .option('lang', { type: 'string' })
+        .parse([]);
+
+      expect(args.lang).toBe('en');
+      expect(args.theme).toBeUndefined();
+    });
+  });
 });

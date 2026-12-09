@@ -17,15 +17,42 @@ const resolvedDefaults = new WeakMap<object, string | URL | null>();
 const pendingDefaults = new WeakMap<object, Promise<void>>();
 
 /**
- * Resolves every `default` in the given entries. Sync values resolve
- * immediately. Returns a promise only when an async `default` is pending,
- * so callers that must stay synchronous can skip the await.
+ * Records an in-flight async `default`. A rejection clears the record, so
+ * a later resolve call retries instead of replaying the failure.
+ */
+function trackPending(
+  entry: ProviderEntry<any>,
+  value: PromiseLike<string | URL | null>
+): Promise<void> {
+  const settle = Promise.resolve(value).then(
+    (resolved) => {
+      resolvedDefaults.set(entry, resolved ?? null);
+      pendingDefaults.delete(entry);
+    },
+    (error) => {
+      pendingDefaults.delete(entry);
+      throw error;
+    }
+  );
+  pendingDefaults.set(entry, settle);
+  return settle;
+}
+
+/**
+ * Resolves every `default` in the given entries, including entries nested
+ * in registered aggregates. Sync values resolve immediately. Returns a
+ * promise only when an async `default` is pending, so callers that must
+ * stay synchronous can skip the await.
  */
 export function resolveProviderDefaults(
   entries: readonly ProviderEntry<any>[]
 ): Promise<void> | undefined {
   const pending: Promise<void>[] = [];
   for (const entry of entries) {
+    if (isAggregateConfigProvider(entry.provider)) {
+      const nested = entry.provider.resolveDefaults();
+      if (nested) pending.push(nested);
+    }
     if (entry.default == null || resolvedDefaults.has(entry)) continue;
     const inFlight = pendingDefaults.get(entry);
     if (inFlight) {
@@ -35,12 +62,7 @@ export function resolveProviderDefaults(
     const value =
       typeof entry.default === 'function' ? entry.default() : entry.default;
     if (isPromiseLike(value)) {
-      const settle = Promise.resolve(value).then((resolved) => {
-        resolvedDefaults.set(entry, resolved ?? null);
-        pendingDefaults.delete(entry);
-      });
-      pendingDefaults.set(entry, settle);
-      pending.push(settle);
+      pending.push(trackPending(entry, value));
     } else {
       resolvedDefaults.set(entry, value ?? null);
     }
@@ -50,24 +72,21 @@ export function resolveProviderDefaults(
     : undefined;
 }
 
+const UNRESOLVED_ASYNC_DEFAULT =
+  'A configuration provider has an async `default` that has not been resolved yet. ' +
+  'Call `await parser.resolveConfigDefaults()` (or `await aggregate.resolveDefaults()`) before loading.';
+
 function resolveDefaultSync(entry: ProviderEntry<any>): string | URL | null {
   const cached = resolvedDefaults.get(entry);
   if (cached !== undefined) return cached;
   if (entry.default == null) return null;
+  if (pendingDefaults.has(entry)) throw new Error(UNRESOLVED_ASYNC_DEFAULT);
   const value =
     typeof entry.default === 'function' ? entry.default() : entry.default;
   if (isPromiseLike(value)) {
     // Keep the result so a later resolve call doesn't run the function again.
-    const settle = Promise.resolve(value).then((resolved) => {
-      resolvedDefaults.set(entry, resolved ?? null);
-      pendingDefaults.delete(entry);
-    });
-    settle.catch(() => undefined);
-    pendingDefaults.set(entry, settle);
-    throw new Error(
-      'A configuration provider has an async `default` that has not been resolved yet. ' +
-        'Call `await parser.resolveConfigDefaults()` (or `await aggregate.resolveDefaults()`) before loading.'
-    );
+    trackPending(entry, value).catch(() => undefined);
+    throw new Error(UNRESOLVED_ASYNC_DEFAULT);
   }
   resolvedDefaults.set(entry, value ?? null);
   return value ?? null;
@@ -174,12 +193,14 @@ export class AggregateConfigProvider<T> {
   }
 
   /**
-   * Resolves every `default` in this aggregate, awaiting async ones.
-   * {@link load} is synchronous, so call this first when any `default`
+   * Resolves every `default` in this aggregate and its nested aggregates.
+   * {@link load} is synchronous, so await this first when any `default`
    * is an async function.
+   *
+   * @returns A promise only when an async `default` is still pending.
    */
-  async resolveDefaults(): Promise<void> {
-    await resolveProviderDefaults(this.entries);
+  resolveDefaults(): Promise<void> | undefined {
+    return resolveProviderDefaults(this.entries);
   }
 
   /**
@@ -205,24 +226,48 @@ export class AggregateConfigProvider<T> {
     configurationRoot: string,
     visited?: Map<AnyProvider<T>, Set<string>>
   ): T {
-    const visitedMap = visited ?? new Map<AnyProvider<T>, Set<string>>();
+    return this.loadFrom(
+      configurationRoot,
+      visited ?? new Map<AnyProvider<T>, Set<string>>(),
+      true
+    );
+  }
+
+  /**
+   * @param applyDefaults Whether entries may fall back to their `default`
+   *   file. True for the registered tree, including nested aggregates.
+   *   False while following `extends`, where a missing file is not a
+   *   reason to read a default.
+   */
+  private loadFrom(
+    configurationRoot: string,
+    visitedMap: Map<AnyProvider<T>, Set<string>>,
+    applyDefaults: boolean
+  ): T {
     this.provenance = new Map();
     this.lastConfigurationRoot = configurationRoot;
 
     // Phase 1: Load each provider's own config, separating extends references.
     // Aggregate children are loaded recursively (they handle extends internally).
-    // A top-level entry with a `default` that resolves nothing from the
-    // configuration root reads its default file instead, when that file exists.
-    const applyDefaults = visited === undefined;
+    // An entry with a `default` that resolves nothing from the configuration
+    // root reads its default file instead, when that file exists.
     this.defaultLocations = new Map();
     const results = new Map<AnyConfigProvider<T>, LoadResult<T>>();
 
     for (const entry of this.entries) {
       const provider = entry.provider;
       if (isAggregateConfigProvider(provider)) {
-        const childResult = provider.load(configurationRoot, visitedMap);
+        const childResult = provider.loadFrom(
+          configurationRoot,
+          visitedMap,
+          applyDefaults
+        );
+        for (const [leaf, location] of provider.defaultLocations) {
+          this.defaultLocations.set(leaf, location);
+        }
         const fromDefault =
           applyDefaults &&
+          provider.defaultLocations.size === 0 &&
           !provider.findFirstResolvingProvider(configurationRoot)
             ? this.loadDefault(entry, visitedMap)
             : undefined;
@@ -286,7 +331,11 @@ export class AggregateConfigProvider<T> {
         ? fs.join(result.extendsBase ?? configurationRoot, result.extendsRef)
         : result.extendsRef;
       const extendsAggregate = new AggregateConfigProvider<T>(this.entries);
-      const extended = extendsAggregate.load(extendsRoot, visitedMap);
+      const extended = extendsAggregate.loadFrom(
+        extendsRoot,
+        visitedMap,
+        false
+      );
       for (const key of Object.keys(extended as any)) {
         if (!(key in (combined as any))) {
           (combined as any)[key] = (extended as any)[key];
@@ -343,17 +392,20 @@ export class AggregateConfigProvider<T> {
   }
 
   /**
-   * The writable leaf provider and resolved location for an entry's
-   * `default`, or undefined when it has none or it resolves to null.
+   * The leaf provider and resolved location for an entry's `default`, or
+   * undefined when it has none or it resolves to null. Reads accept any
+   * provider. Writes pass `writable` to skip providers without
+   * `updateConfig`.
    */
   private defaultTarget(
-    entry: ProviderEntry<T>
+    entry: ProviderEntry<T>,
+    writable = false
   ): { provider: AnyProvider<T>; targetPath: string | URL } | undefined {
     if (entry.default == null) return undefined;
     const provider = isAggregateConfigProvider(entry.provider)
       ? this.findFirstLeafProvider(entry.provider)
       : entry.provider;
-    if (!provider || !provider.updateConfig) return undefined;
+    if (!provider || (writable && !provider.updateConfig)) return undefined;
     const targetPath = resolveDefaultSync(entry);
     return targetPath == null ? undefined : { provider, targetPath };
   }
@@ -498,13 +550,18 @@ export class AggregateConfigProvider<T> {
   }
 
   /**
-   * The first entry's `default` target that resolves to a non-null location.
+   * The first writable `default` target that resolves to a non-null
+   * location, searching nested aggregates in registration order.
    */
   private findDefaultTarget():
     | { provider: AnyProvider<T>; targetPath: string | URL }
     | undefined {
     for (const entry of this.entries) {
-      const target = this.defaultTarget(entry);
+      const target =
+        this.defaultTarget(entry, true) ??
+        (isAggregateConfigProvider(entry.provider)
+          ? entry.provider.findDefaultTarget()
+          : undefined);
       if (target) return target;
     }
     return undefined;
