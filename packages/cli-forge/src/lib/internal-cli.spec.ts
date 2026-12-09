@@ -363,20 +363,22 @@ describe('cliForge', () => {
 
   it('should print help if command throws', async () => {
     const { getOutput } = mockConsoleLog();
-    // Handler errors now propagate through the registered error handler
-    // chain (matching init hook / parse error behavior) and re-throw after
-    // all handlers run, so callers can observe the failure. The default
-    // catch-all handler still prints the help text and sets exitCode=1.
-    await expect(
-      cli('test')
-        .command('foo', {
-          builder: (argv) => argv.option('bar', { type: 'string' }),
-          handler: () => {
-            throw new Error('test');
-          },
-        })
-        .forge(['foo'])
-    ).rejects.toThrow(/Error executing handler for "test foo"/);
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      await expect(
+        cli('test')
+          .command('foo', {
+            builder: (argv) => argv.option('bar', { type: 'string' }),
+            handler: () => {
+              throw new Error('test');
+            },
+          })
+          .forge(['foo'])
+      ).resolves.toMatchObject({ unmatched: [] });
+    } finally {
+      console.error = originalError;
+    }
     expect(getOutput()).toMatchInlineSnapshot(`
       "Usage: test foo
 
@@ -397,102 +399,117 @@ describe('cliForge', () => {
       };
     };
 
-    it('wraps handler errors in HandlerExecutionError with the original as cause', async () => {
+    // Runs forge() with a capturing error handler and returns what it saw.
+    async function captureHandlerError(
+      app: ReturnType<typeof cli>,
+      argv: string[]
+    ) {
+      let seen: unknown;
+      await app
+        .errorHandler((e) => {
+          seen = e;
+        })
+        .forge(argv);
+      return seen as HandlerExecutionError;
+    }
+
+    it('does not call process.exit when a handler throws', async () => {
       const { restore: restoreLog } = mockConsoleLog();
       const restoreErr = swallowStderr();
-      const original = new Error('underlying failure');
+      const exitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((() => undefined) as never);
       try {
-        await cli('app')
-          .command('run', {
-            handler: () => {
-              throw original;
-            },
-          })
-          .forge(['run']);
-        expect.fail('forge() should have rejected');
-      } catch (e) {
-        expect(e).toBeInstanceOf(HandlerExecutionError);
-        expect((e as HandlerExecutionError).command).toBe('app run');
-        expect((e as HandlerExecutionError).cause).toBe(original);
+        await expect(
+          cli('app')
+            .command('run', {
+              handler: () => {
+                throw new Error('boom');
+              },
+            })
+            .forge(['run'])
+        ).resolves.toBeDefined();
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(process.exitCode).toBe(1);
       } finally {
+        exitSpy.mockRestore();
         restoreErr();
         restoreLog();
       }
     });
 
-    it('routes handler errors through custom errorHandler before re-throwing', async () => {
+    it('wraps handler errors in HandlerExecutionError with the original as cause', async () => {
+      const original = new Error('underlying failure');
+      const seen = await captureHandlerError(
+        cli('app').command('run', {
+          handler: () => {
+            throw original;
+          },
+        }),
+        ['run']
+      );
+      expect(seen).toBeInstanceOf(HandlerExecutionError);
+      expect(seen.command).toBe('app run');
+      expect(seen.cause).toBe(original);
+    });
+
+    it('resolves once a custom errorHandler accepts the error', async () => {
       const { restore: restoreLog } = mockConsoleLog();
       const restoreErr = swallowStderr();
-      let seen: unknown;
       try {
-        await cli('app')
-          .errorHandler((e) => {
-            seen = e;
-          })
-          .command('run', {
-            handler: () => {
-              throw new Error('kaboom');
-            },
-          })
-          .forge(['run']);
-      } catch {
-        // withErrorHandlers re-throws after handlers run
+        let seen: unknown;
+        await expect(
+          cli('app')
+            .errorHandler((e) => {
+              seen = e;
+            })
+            .command('run', {
+              handler: () => {
+                throw new Error('kaboom');
+              },
+            })
+            .forge(['run'])
+        ).resolves.toBeDefined();
+        expect(seen).toBeInstanceOf(HandlerExecutionError);
+        expect(((seen as HandlerExecutionError).cause as Error).message).toBe(
+          'kaboom'
+        );
+        // The custom handler accepted it, so the default one never ran.
+        expect(process.exitCode).toBeUndefined();
       } finally {
         restoreErr();
         restoreLog();
       }
-      expect(seen).toBeInstanceOf(HandlerExecutionError);
-      expect(((seen as HandlerExecutionError).cause as Error).message).toBe(
-        'kaboom'
-      );
     });
 
     it('preserves async handler rejections', async () => {
-      const { restore: restoreLog } = mockConsoleLog();
-      const restoreErr = swallowStderr();
-      try {
-        await cli('app')
-          .command('run', {
-            handler: async () => {
-              await Promise.resolve();
-              throw new Error('async kaboom');
-            },
-          })
-          .forge(['run']);
-        expect.fail('forge() should have rejected');
-      } catch (e) {
-        expect(e).toBeInstanceOf(HandlerExecutionError);
-        expect(((e as HandlerExecutionError).cause as Error).message).toBe(
-          'async kaboom'
-        );
-      } finally {
-        restoreErr();
-        restoreLog();
-      }
+      const seen = await captureHandlerError(
+        cli('app').command('run', {
+          handler: async () => {
+            await Promise.resolve();
+            throw new Error('async kaboom');
+          },
+        }),
+        ['run']
+      );
+      expect(seen).toBeInstanceOf(HandlerExecutionError);
+      expect((seen.cause as Error).message).toBe('async kaboom');
     });
 
     it('reports the full subcommand path on nested handler failures', async () => {
-      const { restore: restoreLog } = mockConsoleLog();
-      const restoreErr = swallowStderr();
-      try {
-        await cli('app')
-          .command('build', {
-            builder: (cmd) =>
-              cmd.command('release', {
-                handler: () => {
-                  throw new Error('release failed');
-                },
-              }),
-            handler: () => undefined,
-          })
-          .forge(['build', 'release']);
-        expect.fail('forge() should have rejected');
-      } catch (e) {
-        expect((e as HandlerExecutionError).command).toBe('app build release');
-      } finally {
-        restoreErr();
-        restoreLog();
-      }
+      const seen = await captureHandlerError(
+        cli('app').command('build', {
+          builder: (cmd) =>
+            cmd.command('release', {
+              handler: () => {
+                throw new Error('release failed');
+              },
+            }),
+          handler: () => undefined,
+        }),
+        ['build', 'release']
+      );
+      expect(seen.command).toBe('app build release');
     });
 
     it('does not wrap framework "missing command" diagnostics', async () => {
@@ -555,7 +572,7 @@ describe('cliForge', () => {
             },
           });
 
-        await expect(app.forge(['run'])).rejects.toThrow();
+        await app.forge(['run']);
         // Second call must not walk a stale chain from the first one.
         await app.forge(['ok']);
         expect(calls).toEqual(['run', 'ok']);

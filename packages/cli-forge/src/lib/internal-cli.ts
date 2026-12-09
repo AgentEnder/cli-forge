@@ -243,18 +243,14 @@ export class InternalCLI<
       }
       actions.exit(1);
     },
-    // Catch-all: prints the error and help, sets exitCode, and exits. This
-    // preserves the UX previously implemented via a local try/catch in
-    // runCommand, while routing the error through the handler chain so
-    // custom error handlers get a chance to react first.
-    (e: unknown, actions) => {
+    // Handler failures: print the error and help, and set exitCode. This
+    // does not exit, so forge() resolves and the process ends on its own.
+    // Other errors pass through and reject forge().
+    (e: unknown) => {
+      if (!(e instanceof HandlerExecutionError)) throw e;
       if (typeof process !== 'undefined') process.exitCode = 1;
-      // HandlerExecutionError's toString() already includes the cause chain
-      // on modern Node versions; logging the wrapper gives users the full
-      // context without losing the underlying stack.
       console.error(e);
       this.printHelp();
-      actions.exit(1);
     },
   ];
 
@@ -1147,21 +1143,21 @@ export class InternalCLI<
       if (store) {
         store.args = args as Record<string, unknown>;
       }
-      // Errors thrown from the handler are wrapped in a HandlerExecutionError
-      // so custom error handlers (registered via `.errorHandler()`) can
-      // distinguish them from framework errors. The original error is
-      // preserved on `.cause`. The wrapped error propagates up through
-      // `withErrorHandlers`, which runs the registered handler chain and
-      // then re-throws — matching init hook and parse error behavior.
+      // Handler errors are wrapped in a HandlerExecutionError, with the
+      // original on `.cause`, and run through the error handler chain here.
+      // Once a handler accepts the error, forge() resolves with the args.
       try {
         await cmd.configuration.handler(args, {
           command: cmd as any,
         });
       } catch (cause) {
-        throw new HandlerExecutionError(
+        const error = new HandlerExecutionError(
           [this.name, ...this.commandChain].join(' '),
           { cause }
         );
+        // A `.catch()` handler replaces the chain, so leave the error to it.
+        if (this.resolveCatchHandler()) throw error;
+        if (!this.runErrorHandlers(error)) throw error;
       }
       return args;
     }
@@ -1339,6 +1335,8 @@ export class InternalCLI<
         if (cmd._configuration?.builder) {
           cmd._configuration.builder(cmd as any);
         }
+        const pendingDefaults = cmd.parser.resolveConfigDefaults();
+        if (pendingDefaults) await pendingDefaults;
         parsedArgs = cmd.parser.parse(argsOrArgv);
       } else {
         // Object args: skip validation, apply defaults, run middleware
@@ -1567,21 +1565,31 @@ export class InternalCLI<
         return getSuppressedResult();
       }
 
-      for (const handler of this.registeredErrorHandlers) {
-        try {
-          handler(e, {
-            exit: (c) => {
-              if (typeof process !== 'undefined') process.exit(c);
-            },
-          });
-          // Error was handled, no need to continue
-          break;
-        } catch {
-          // Error was not handled, continue to the next handler
-        }
-      }
+      this.runErrorHandlers(e);
       throw e;
     }
+  }
+
+  /**
+   * Runs the error handler chain until one handler accepts the error.
+   * A handler passes an error on by re-throwing it.
+   *
+   * @returns true when a handler accepted the error.
+   */
+  private runErrorHandlers(e: unknown): boolean {
+    for (const handler of this.registeredErrorHandlers) {
+      try {
+        handler(e, {
+          exit: (c) => {
+            if (typeof process !== 'undefined') process.exit(c);
+          },
+        });
+        return true;
+      } catch {
+        // Not handled, try the next handler
+      }
+    }
+    return false;
   }
 
   errorHandler(
@@ -2003,6 +2011,10 @@ export class InternalCLI<
                 )
               )
             : activeParser;
+        // Await only for async config defaults, so forge() stays
+        // synchronous up to the handler otherwise.
+        const pendingDefaults = levelParser.resolveConfigDefaults();
+        if (pendingDefaults) await pendingDefaults;
         // Provisional values stay out of the seed, so this level fills
         // those positionals from its own tokens.
         const seed = detach(
@@ -2184,6 +2196,8 @@ export class InternalCLI<
         }
       }
 
+      const pendingDefaults = activeParser.resolveConfigDefaults();
+      if (pendingDefaults) await pendingDefaults;
       try {
         argv = activeParser
           .clone({

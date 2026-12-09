@@ -1675,11 +1675,10 @@ export type AnyCLI = CLI<any, any, any, any, any>;
 export type UnknownCLI = CLI<ParsedArgs, any, any, any, any>;
 
 /**
- * Error thrown when a command handler (or middleware running as part of the
- * same execution phase) throws during `forge()`. The original error is
- * preserved on the {@link cause} property so custom error handlers can
- * inspect it, while still being able to distinguish framework-reported
- * handler failures from other errors via `instanceof HandlerExecutionError`.
+ * Error passed to the error handler chain when a command handler throws
+ * during `forge()`. The original error is on {@link cause}. Once a handler
+ * accepts it, `forge()` resolves. With no custom handler, the default one
+ * prints the error and help and sets `process.exitCode` to 1.
  *
  * @example
  * ```ts

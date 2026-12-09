@@ -138,6 +138,8 @@ export async function resolveCompletions(
   // Partially parse what we have so far (non-strict, no validation)
   let currentArgs: Record<string, any> = {};
   try {
+    const pendingDefaults = rootCLI.parser.resolveConfigDefaults();
+    if (pendingDefaults) await pendingDefaults;
     currentArgs = rootCLI.parser
       .clone({
         ...rootCLI.parser.options,
