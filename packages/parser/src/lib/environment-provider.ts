@@ -165,7 +165,11 @@ export class MemoryFileSystemProvider implements FileSystemProvider {
   }
 
   resolve(...parts: string[]): string {
-    return this.normalize(parts.join('/'));
+    let start = 0;
+    parts.forEach((part, i) => {
+      if (part.startsWith('/')) start = i;
+    });
+    return this.normalize(parts.slice(start).join('/'));
   }
 
   dirname(p: string): string {
