@@ -7,6 +7,10 @@ describe('option values that start with a dash', () => {
       .option('grep', { type: 'string', alias: ['g'] })
       .option('offset', { type: 'number', alias: ['o'] })
       .option('nums', { type: 'array', items: 'number' })
+      .option('id', {
+        type: 'oneOf',
+        valueTypes: [{ type: 'number' }, { type: 'string' }],
+      })
       .option('db', {
         type: 'object',
         properties: { host: { type: 'string' } },
@@ -24,6 +28,8 @@ describe('option values that start with a dash', () => {
     [['--nums=-1'], { nums: [-1] }],
     [['--nums=-1', '2'], { nums: [-1, 2] }],
     [['--db.host=-h'], { db: { host: '-h' } }],
+    [['--id=-5'], { id: -5 }],
+    [['--id=-foo'], { id: '-foo' }],
   ])('parses %j', (argv, expected) => {
     expect(build().parse(argv)).toEqual({ ...expected, unmatched: [] });
   });
