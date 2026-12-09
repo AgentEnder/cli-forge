@@ -870,8 +870,10 @@ export class ArgvParser<
         valueReceiver ??= appliedMembers[appliedMembers.length - 1];
         for (const member of appliedMembers) {
           const { key, configuredKey } = member;
-          if (attachedValue !== undefined && member === valueReceiver) {
-            argvClone.unshift(attachedValue);
+          const receivedValue =
+            member === valueReceiver ? attachedValue : undefined;
+          if (receivedValue !== undefined) {
+            argvClone.unshift(receivedValue);
           }
           const configuration = this.configuredOptions[
             configuredKey as keyof TArgs
@@ -883,6 +885,7 @@ export class ArgvParser<
               tokens: argvClone,
               current: result[configuration.key],
               providedFlag: token.kind === 'short' ? `-${key}` : maybeArg,
+              attached: receivedValue !== undefined,
             },
             { lenient: this.options.lenient }
           );

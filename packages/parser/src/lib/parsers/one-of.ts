@@ -6,7 +6,7 @@ import { parserMap } from './parser-map';
 export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
   input: ParserContext<Internal<OneOfOptionConfig<any>>>
 ) => {
-  const { config, tokens, providedFlag } = input;
+  const { config, tokens, providedFlag, attached } = input;
   const valueTypes = config.valueTypes;
 
   const booleanValueType = valueTypes.find(
@@ -71,6 +71,7 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
         tokens,
         current: input.current,
         providedFlag,
+        attached,
       });
 
       // For number parser: check if the result is NaN (invalid number)
