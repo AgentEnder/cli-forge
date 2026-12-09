@@ -168,9 +168,8 @@ export type CatchHandler<TArgs extends ParsedArgs = ParsedArgs> = (
     /** The CLI instance for the command that was running. */
     cli: CLI<TArgs, any, any, any>;
     /**
-     * Exit the process with the given code. Prefer using this helper over
-     * calling `process.exit` directly so the CLI can manage process
-     * termination consistently across environments.
+     * Exit the process with the given code. Calls `process.exit` when
+     * `process` exists and does nothing otherwise (for example in a browser).
      */
     exit: (code?: number) => void;
     /**

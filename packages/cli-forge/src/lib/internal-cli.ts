@@ -1309,11 +1309,11 @@ export class InternalCLI<
    * Runs `cb` and routes any error to the `.catch()` handler or the default
    * handler chain.
    *
-   * @param suppressedResult Value to resolve with when a `.catch()` handler
-   * suppresses the error.
+   * @param getSuppressedResult Returns the value to resolve with when a
+   * `.catch()` handler suppresses the error.
    */
   private async withErrorHandlers<T>(
-    suppressedResult: Awaited<T>,
+    getSuppressedResult: () => Awaited<T>,
     cb: () => T
   ): Promise<Awaited<T>> {
     try {
@@ -1331,7 +1331,7 @@ export class InternalCLI<
           renderDefaultHelp: () =>
             formatHelp(this as AnyInternalCLI, this.getDisabledBuiltinKeys()),
         });
-        return suppressedResult;
+        return getSuppressedResult();
       }
 
       for (const handler of this.registeredErrorHandlers) {
@@ -1434,10 +1434,14 @@ export class InternalCLI<
    * @returns Promise that resolves when the handler completes.
    */
   forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) => {
-    // Accumulates parsed values across command levels. Also returned when a
-    // `.catch()` handler suppresses an error.
+    // Accumulates parsed values across command levels.
     const mergedArgs: any = {};
-    return this.withErrorHandlers(mergedArgs as TArgs, async () => {
+
+    // The most complete args parsed so far. Returned when a `.catch()`
+    // handler suppresses an error.
+    let latestArgs: any = mergedArgs;
+    const getLatestArgs = () => latestArgs as TArgs;
+    return this.withErrorHandlers(getLatestArgs, async () => {
       let argv: TArgs & { help?: boolean; version?: boolean };
       let validationFailedError: ValidationFailedError<TArgs> | undefined;
 
@@ -1667,6 +1671,7 @@ export class InternalCLI<
           throw e;
         }
       }
+      latestArgs = argv;
 
       // Collect all providers from the command chain (root → subcommands)
       const allProviders = this.collectProviders();

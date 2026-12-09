@@ -34,7 +34,7 @@ Pass a callback to `.version()` for custom version formatting. The `VersionConte
 
 Chain `.version(string)` before `.version(callback)` to set the version string that `renderDefaultVersion()` returns. Without a string override, it defaults to the nearest `package.json` version.
 
-Like help callbacks, version callbacks and string overrides propagate down the command tree. `my-tool plugin --version` uses the `plugin` command's own `.version()` setting if it has one, and otherwise the closest ancestor's. The `cli` in the context is the command being asked for its version.
+Like help callbacks, version callbacks and string overrides propagate down the command tree, and each one resolves separately. `my-tool plugin --version` uses the closest callback and the closest string, starting from `plugin`. The callback formats the output, and `renderDefaultVersion()` returns the closest string. A root callback that calls `renderDefaultVersion()` therefore prints `plugin`'s own version string. A root callback that ignores it hides that string. The `cli` in the context is the command being asked for its version.
 
 ## Disabling --help or --version
 
@@ -46,7 +46,7 @@ cli('my-tool')
   .version(false); // --version won't print version
 ```
 
-When disabled, the flag won't appear in help text and passing it won't trigger any special behavior — the handler runs normally as if `--help` wasn't passed.
+When disabled, the flag won't appear in help text and passing it won't print help or version output. The flag is still parsed, so the handler runs and receives `help: true` (or `version: true`). The `-h` alias stays reserved for `--help`, so it can't be reused for another option.
 
 Disabling is inherited. `.help(false)` or `.version(false)` on the root also turns the flag off for every subcommand, so `my-tool build --help` runs the `build` handler too.
 
@@ -141,12 +141,12 @@ By default, CLI Forge prints help text and error details when validation fails (
 
 The catch handler receives:
 
-| Parameter                     | Description                                                                      |
-| ----------------------------- | -------------------------------------------------------------------------------- |
-| `error`                       | The error that was thrown.                                                       |
-| `context.cli`                 | The CLI instance.                                                                |
-| `context.exit(code?)`         | Exit the process. Prefer this over `process.exit` for interactive shell support. |
-| `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output.      |
+| Parameter                     | Description                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `error`                       | The error that was thrown.                                                                                          |
+| `context.cli`                 | The CLI instance.                                                                                                   |
+| `context.exit(code?)`         | Exit the process. Calls `process.exit` when `process` exists and does nothing otherwise (for example in a browser). |
+| `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output.                                         |
 
 When a `.catch()` handler is registered, it replaces the whole error-handler chain. That covers validation errors, errors thrown by command handlers, the default validation error handler and any handlers added with `.errorHandler()`. Async handlers are awaited.
 

@@ -72,6 +72,7 @@ type OneOfTopLevelFields = Pick<
   | 'group'
   | 'description'
   | 'deprecated'
+  | 'formatHelpText'
 >;
 
 /**

@@ -2698,6 +2698,45 @@ describe('cliForge', () => {
       expect(rootCaught).toBeInstanceOf(ValidationFailedError);
     });
 
+    it('should resolve with the final parse when a handler error is suppressed', async () => {
+      let handlerArgs: unknown;
+      const result = await cli('test')
+        .init((app) => {
+          app.option('late', { type: 'string', default: 'value' });
+        })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: (args) => {
+            handlerArgs = args;
+            throw new Error('boom');
+          },
+        })
+        .forge([]);
+      expect(handlerArgs).toMatchObject({ late: 'value' });
+      expect(result).toMatchObject({ late: 'value' });
+    });
+
+    it('should resolve with the partial parse when a validation error is suppressed', async () => {
+      const result = await cli('test')
+        .option('name', { type: 'string', required: true })
+        .init((app) => {
+          app.option('late', { type: 'string' });
+        })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['--late', 'explicit']);
+      expect(result).toMatchObject({ late: 'explicit' });
+      expect(result).not.toHaveProperty('name');
+    });
+
     it('should provide renderDefaultHelp in catch context', async () => {
       const { getOutput } = mockConsoleLog();
       await cli('test')
