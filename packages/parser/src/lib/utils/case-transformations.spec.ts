@@ -58,6 +58,8 @@ describe('utils', () => {
       ['FOO', 'fooBarBaz', 'FOO_FOO_BAR_BAZ'],
       ['FOO', 'someCLI', 'FOO_SOME_CLI'],
       ['FOO', 'someCLITool', 'FOO_SOME_CLI_TOOL'],
+      ['FOO_', 'bar', 'FOO_BAR'],
+      ['FOO__', 'bar', 'FOO_BAR'],
       [undefined, 'foo-bar', 'FOO_BAR'],
       [undefined, 'FOO', 'FOO'],
     ])(

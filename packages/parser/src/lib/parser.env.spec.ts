@@ -72,6 +72,17 @@ describe('parser (env)', () => {
     );
   });
 
+  it('should treat a trailing underscore on the prefix as optional', async () => {
+    await withEnv({ DEMO_REPO: 'foo' }, () => {
+      expect(
+        parser()
+          .option('repo', { type: 'string' })
+          .env({ prefix: 'DEMO_' })
+          .parse([])
+      ).toEqual({ repo: 'foo', unmatched: [] });
+    });
+  });
+
   it('should support setting env var for single options', async () => {
     await withEnv(
       {

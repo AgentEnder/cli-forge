@@ -1130,9 +1130,7 @@ export class ArgvParser<
       );
       if (
         getEnvironmentProvider().getEnv(
-          this.envPrefix
-            ? `${this.envPrefix}_VERBOSE_LOGGING`
-            : 'CLI_VERBOSE_LOGGING'
+          getEnvKey(this.envPrefix ?? 'CLI', 'VERBOSE_LOGGING')
         ) !== 'true'
       ) {
         error.stack = undefined;

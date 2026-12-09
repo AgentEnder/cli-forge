@@ -46,7 +46,8 @@ export function fromCamelOrDashedCaseToConstCase(str: string) {
 }
 
 export function getEnvKey(prefix: string | undefined, key: string) {
-  return prefix
-    ? `${prefix}_${fromCamelOrDashedCaseToConstCase(key)}`
+  const normalizedPrefix = prefix?.replace(/_+$/, '');
+  return normalizedPrefix
+    ? `${normalizedPrefix}_${fromCamelOrDashedCaseToConstCase(key)}`
     : fromCamelOrDashedCaseToConstCase(key);
 }
