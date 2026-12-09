@@ -12,6 +12,7 @@ import {
 import { InternalCLI } from './internal-cli';
 import { cli, HandlerExecutionError } from './public-api';
 import { getCommandContext } from './context';
+import { ConfigurationProviders } from './configuration-providers';
 import type { PromptProvider } from './prompt-types';
 
 const ORIGINAL_CONSOLE_LOG = console.log;
@@ -4181,6 +4182,14 @@ describe('config `default` location types', () => {
       .config(pathOnly, { default: '/home/tool.json' })
       .config(urlOnly, { default: new URL('file:///home/tool.json') })
       .config([pathOnly, pathOnly], { default: () => '/home/tool.json' });
+  });
+
+  it('infers a factory provider from the CLI args', () => {
+    cli('app')
+      .option('theme', { type: 'string', default: 'light' })
+      .config(ConfigurationProviders.JsonFile('settings.json'), {
+        default: () => '/home/settings.json',
+      });
   });
 
   it('rejects a URL default for a path-only provider', () => {

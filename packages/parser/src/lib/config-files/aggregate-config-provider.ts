@@ -131,6 +131,16 @@ export type ConfigProviderRegistration<T> =
   | readonly AnyConfigProvider<T>[];
 
 /**
+ * A config registration whose leaf providers load from locations of type `L`.
+ * Lets `.config()` infer `L` from the provider while still typing the
+ * provider's config by the parser's args.
+ */
+export type LocatedConfigProviderRegistration<T, L> =
+  | ConfigurationProvider<T, L>
+  | AggregateConfigProvider<T>
+  | readonly (ConfigurationProvider<T, L> | AggregateConfigProvider<T>)[];
+
+/**
  * A provider entry pairs a provider with optional framework-level metadata.
  */
 export type ProviderEntry<T> = {

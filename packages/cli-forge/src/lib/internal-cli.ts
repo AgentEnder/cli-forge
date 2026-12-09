@@ -1643,13 +1643,9 @@ export class InternalCLI<
   config(
     provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
-  config<R extends ConfigurationFiles.ConfigProviderRegistration<TArgs>>(
-    provider: R,
-    options: {
-      default?: ConfigurationFiles.DefaultConfig<
-        ConfigurationFiles.RegistrationLocation<R>
-      >;
-    }
+  config<L extends string | URL = string | URL>(
+    provider: ConfigurationFiles.LocatedConfigProviderRegistration<TArgs, L>,
+    options: { default?: ConfigurationFiles.DefaultConfig<NoInfer<L>> }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   config<
     C extends new (
