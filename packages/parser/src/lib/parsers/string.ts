@@ -5,12 +5,13 @@ import { Parser } from './typings';
 
 export const stringParser: Parser<Internal<StringOptionConfig>> = ({
   tokens,
+  attached,
 }) => {
   const val = tokens.shift();
   if (val === undefined) {
     throw new NoValueError();
   }
-  if (isNextFlag(val)) {
+  if (!attached && isNextFlag(val)) {
     tokens.unshift(val);
     throw new NoValueError();
   }

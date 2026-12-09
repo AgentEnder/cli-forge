@@ -13,6 +13,7 @@ export const objectParser: Parser<Internal<ObjectOptionConfig<any, any>>> =
   config,
   providedFlag,
   current,
+  attached,
 }) => {
   current ??= {};
   // `providedFlag` is the flag that was used on the cli.
@@ -62,6 +63,7 @@ export const objectParser: Parser<Internal<ObjectOptionConfig<any, any>>> =
     tokens,
     current: currentValue,
     providedFlag: providedFlag,
+    attached,
   });
   setValue(parsedValue);
 

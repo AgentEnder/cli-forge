@@ -39,6 +39,7 @@ export const arrayParser: Parser<Internal<ArrayOptionConfig>> = <
   config,
   tokens,
   current,
+  attached,
 }: ParserContext<Internal<ArrayOptionConfig>>) => {
   const coerce =
     config.items === 'string'
@@ -49,6 +50,10 @@ export const arrayParser: Parser<Internal<ArrayOptionConfig>> = <
   if (val && val.includes(',')) {
     collected.push(...csvParser(val));
   } else {
+    if (val && attached) {
+      collected.push(val);
+      val = tokens.shift();
+    }
     while (val) {
       if (isNextFlag(val)) {
         tokens.unshift(val);
