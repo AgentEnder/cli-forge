@@ -30,7 +30,6 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
         const result = !parsed;
         return applyValueTypePostProcessing(booleanValueType!, result);
       }
-      consumeEmptyValue(tokens);
       return applyValueTypePostProcessing(booleanValueType!, false);
     }
 
@@ -131,8 +130,6 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
   }
 
   // No non-boolean parser matched
-  consumeEmptyValue(tokens);
-
   // If we had a choices/validate failure and no fallback is appropriate, throw
   if (lastChoicesError) {
     throw new Error(lastChoicesError);
@@ -145,16 +142,6 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
 
   throw new NoValueError();
 };
-
-/**
- * Drops the empty value `--flag=` leaves at the head of the tokens. The argv
- * loop stops at an empty token, so leaving it would drop every later argument.
- */
-function consumeEmptyValue(tokens: string[]) {
-  if (tokens[0] === '') {
-    tokens.shift();
-  }
-}
 
 /**
  * Apply per-value-type post-processing (choices, coerce, validate)

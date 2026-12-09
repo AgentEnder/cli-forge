@@ -284,6 +284,15 @@ describe('short flag groups', () => {
           .parse(['--foo=', '--bar', 'baz'])
       ).toEqual({ bar: 'baz', unmatched: [] });
     });
+
+    it('should keep the tokens after a custom parser that reads no value', () => {
+      expect(
+        parser({ extraParsers: { boolean: () => true } })
+          .option('foo', { type: 'boolean' })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ foo: true, bar: 'baz', unmatched: [] });
+    });
   });
 
   it('should not report unresolved spellings of a long flag', () => {
