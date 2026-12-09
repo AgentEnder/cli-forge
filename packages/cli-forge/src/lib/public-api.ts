@@ -1137,7 +1137,11 @@ export interface CLIHandlerContext<
   TParent = any,
   TProviders = any
 > {
-  command: CLI<any, any, TChildren, TParent, TProviders>;
+  // A handler's types are fixed where it is declared, so providers added
+  // later (a chained `.provide()`, or a `Command` config object whose
+  // providers aren't inferred) are missing from TProviders. Known keys stay
+  // typed; any other key falls back to `any`.
+  command: CLI<any, any, TChildren, TParent, TProviders & Record<string, any>>;
 }
 
 /**

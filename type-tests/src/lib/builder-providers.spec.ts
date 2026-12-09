@@ -9,7 +9,7 @@ import { createTestProgram } from './compiler.js';
 import * as ts from 'typescript';
 
 const PRELUDE = `
-  import { cli } from 'cli-forge';
+  import { cli, makeComposableBuilder } from 'cli-forge';
   import { getCommandContext } from 'cli-forge/context';
 
   class Logger {
@@ -89,5 +89,67 @@ describe('providers registered in a root cli() builder', () => {
 
     expect(diagnostics).toEqual([]);
     expect(typeChecker.typeToString(typeOf('logger'))).toBe('Logger');
+  });
+
+  it('are injectable via getCommandContext(app) from a composable builder', () => {
+    const { diagnostics, typeOf, typeChecker } = analyze(`
+      const withLogger = makeComposableBuilder((args) =>
+        args.provide('logger', { factory: () => new Logger() })
+      );
+      const app = cli('app', { builder: (args) => withLogger(args) });
+
+      const logger = getCommandContext(app).inject('logger');
+    `);
+
+    expect(diagnostics).toEqual([]);
+    expect(typeChecker.typeToString(typeOf('logger'))).toBe('Logger');
+  });
+
+  it('reject unregistered keys via getCommandContext(app)', () => {
+    const { diagnostics } = analyze(`
+      const app = cli('app', {
+        builder: (args) =>
+          args.provide('logger', { factory: () => new Logger() }),
+      });
+
+      getCommandContext(app).inject('nope');
+    `);
+
+    expect(diagnostics).toEqual([
+      `Argument of type '"nope"' is not assignable to parameter of type '"logger"'.`,
+    ]);
+  });
+});
+
+describe('providers the handler declaration cannot see', () => {
+  it('stay injectable when chained after the root options', () => {
+    const { diagnostics, typeOf } = analyze(`
+      cli('app', {
+        handler: (args, context) => {
+          const logger = context.command.getContext().inject('logger');
+        },
+      }).provide('logger', { factory: () => new Logger() });
+    `);
+
+    expect(diagnostics).toEqual([]);
+    expect(typeOf('logger').flags & ts.TypeFlags.Any).toBeTruthy();
+  });
+
+  it('stay injectable from a commands() config object', () => {
+    const { diagnostics, typeOf } = analyze(`
+      cli('app').commands([
+        {
+          name: 'run',
+          builder: (args) =>
+            args.provide('logger', { factory: () => new Logger() }),
+          handler: (args, context) => {
+            const logger = context.command.getContext().inject('logger');
+          },
+        },
+      ]);
+    `);
+
+    expect(diagnostics).toEqual([]);
+    expect(typeOf('logger').flags & ts.TypeFlags.Any).toBeTruthy();
   });
 });
