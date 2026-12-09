@@ -925,7 +925,7 @@ export interface CLI<
   handler<R>(
     fn: (
       args: TArgs,
-      context: CLIHandlerContext<TChildren, TParent>
+      context: CLIHandlerContext<TChildren, TParent, TProviders>
     ) => R
   ): CLI<TArgs, R, TChildren, TParent, TProviders>;
 
@@ -1132,8 +1132,12 @@ export interface CLI<
     | undefined;
 }
 
-export interface CLIHandlerContext<TChildren = {}, TParent = any> {
-  command: CLI<any, any, TChildren, TParent, any>;
+export interface CLIHandlerContext<
+  TChildren = {},
+  TParent = any,
+  TProviders = any
+> {
+  command: CLI<any, any, TChildren, TParent, TProviders>;
 }
 
 /**
@@ -1203,7 +1207,11 @@ export interface CLICommandOptions<
    */
   handler?: (
     args: NoInfer<TArgs>,
-    context: CLIHandlerContext<NoInfer<TChildren>, TParent>
+    context: CLIHandlerContext<
+      NoInfer<TChildren>,
+      TParent,
+      NoInfer<TChildProviders>
+    >
   ) => THandlerReturn;
 
   /**
@@ -1349,7 +1357,8 @@ export function cli<
   THandlerReturn = void,
    
   TChildren = {},
-  TName extends string = string
+  TName extends string = string,
+  TProviders = {}
 >(
   name: TName,
   rootCommandConfiguration?: CLICommandOptions<
@@ -1358,7 +1367,8 @@ export function cli<
     THandlerReturn,
     {},
     any,
-    TChildren
+    TChildren,
+    TProviders
   >
 ) {
   return new InternalCLI(name, rootCommandConfiguration as any) as any as CLI<
@@ -1366,7 +1376,7 @@ export function cli<
     THandlerReturn,
     TChildren,
     undefined,
-    {}
+    TProviders
   >;
 }
 
