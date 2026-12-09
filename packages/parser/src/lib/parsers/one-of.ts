@@ -9,18 +9,14 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
   const { config, tokens, providedFlag } = input;
   const valueTypes = config.valueTypes;
 
-  const hasBooleanType = valueTypes.some(
+  const booleanValueType = valueTypes.find(
     (vt: OneOfValueTypeEntry) => vt.type === 'boolean'
   );
   const isNegated = providedFlag?.startsWith('--no-');
   const nextToken = tokens[0];
 
   // Boolean-exclusive cases: bare flag, negation, true/false literals
-  if (hasBooleanType) {
-    const booleanValueType = valueTypes.find(
-      (vt: OneOfValueTypeEntry) => vt.type === 'boolean'
-    );
-
+  if (booleanValueType) {
     // --no-flag → false
     if (isNegated) {
       // Consume true/false literal if present (--no-flag true → false, --no-flag false → true)
@@ -28,21 +24,21 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
         tokens.shift();
         const parsed = nextToken === 'true';
         const result = !parsed;
-        return applyValueTypePostProcessing(booleanValueType!, result);
+        return applyValueTypePostProcessing(booleanValueType, result);
       }
-      return applyValueTypePostProcessing(booleanValueType!, false);
+      return applyValueTypePostProcessing(booleanValueType, false);
     }
 
     // --flag true / --flag false → boolean
     if (nextToken === 'true' || nextToken === 'false') {
       tokens.shift();
       const result = nextToken === 'true';
-      return applyValueTypePostProcessing(booleanValueType!, result);
+      return applyValueTypePostProcessing(booleanValueType, result);
     }
 
     // --flag (bare, no next token or next token is a flag)
     if (nextToken === undefined || nextToken.startsWith('-')) {
-      return applyValueTypePostProcessing(booleanValueType!, true);
+      return applyValueTypePostProcessing(booleanValueType, true);
     }
   } else {
     // No boolean type — negation and bare flags are errors
@@ -136,8 +132,8 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
   }
 
   // If boolean is available, fall back to it (bare flag case)
-  if (hasBooleanType) {
-    return true;
+  if (booleanValueType) {
+    return applyValueTypePostProcessing(booleanValueType, true);
   }
 
   throw new NoValueError();

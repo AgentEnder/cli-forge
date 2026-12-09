@@ -870,7 +870,7 @@ export class ArgvParser<
         valueReceiver ??= appliedMembers[appliedMembers.length - 1];
         for (const member of appliedMembers) {
           const { key, configuredKey } = member;
-          if (attachedValue && member === valueReceiver) {
+          if (attachedValue !== undefined && member === valueReceiver) {
             argvClone.unshift(attachedValue);
           }
           const configuration = this.configuredOptions[
@@ -887,6 +887,15 @@ export class ArgvParser<
             { lenient: this.options.lenient }
           );
           result[configuration.key] = value;
+          // The argv loop stops at an empty token, so an empty `--flag=`
+          // value the parser left unread would drop every later argument.
+          if (
+            attachedValue === '' &&
+            member === valueReceiver &&
+            argvClone[0] === ''
+          ) {
+            argvClone.shift();
+          }
         }
         // Advance past the flag token exactly once, no matter how many options
         // the group named. Members that take values have already consumed them

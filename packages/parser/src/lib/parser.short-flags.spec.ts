@@ -187,6 +187,133 @@ describe('short flag groups', () => {
     ).toEqual({ name: 'a=b', unmatched: [] });
   });
 
+  describe('an "=" with nothing after it', () => {
+    it('should give a string option an empty value', () => {
+      const build = () =>
+        parser().option('name', { type: 'string', alias: ['n'] });
+
+      expect(build().parse(['--name=', 'foo'])).toEqual({
+        name: '',
+        unmatched: ['foo'],
+      });
+      expect(build().parse(['-n=', 'foo'])).toEqual({
+        name: '',
+        unmatched: ['foo'],
+      });
+    });
+
+    it('should not read the next token as the value of a number option', () => {
+      expect(() =>
+        parser().option('port', { type: 'number' }).parse(['--port=', '8080'])
+      ).toThrow('Expected a value for port');
+    });
+
+    it('should keep the tokens after a boolean option', () => {
+      expect(
+        parser()
+          .option('foo', { type: 'boolean' })
+          .positional('pos', { type: 'string' })
+          .parse(['--foo=', 'bar'])
+      ).toEqual({ foo: true, pos: 'bar', unmatched: [] });
+    });
+
+    it('should keep the tokens after a oneOf option that falls back to boolean', () => {
+      const build = () =>
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'boolean' }, { type: 'number' }],
+          })
+          .option('bar', { type: 'string' })
+          .positional('pos', { type: 'string' });
+
+      expect(build().parse(['--foo=', '--bar', 'baz'])).toEqual({
+        foo: true,
+        bar: 'baz',
+        unmatched: [],
+      });
+      expect(build().parse(['--foo=', 'qux'])).toEqual({
+        foo: true,
+        pos: 'qux',
+        unmatched: [],
+      });
+      expect(build().parse(['--no-foo=', 'qux'])).toEqual({
+        foo: false,
+        pos: 'qux',
+        unmatched: [],
+      });
+    });
+
+    it('should run the boolean member hooks of a oneOf option', () => {
+      const build = (booleanType: Record<string, unknown>) =>
+        parser().option('foo', {
+          type: 'oneOf',
+          valueTypes: [{ type: 'boolean', ...booleanType }],
+        } as never);
+
+      expect(() => build({ choices: [false] }).parse(['--foo='])).toThrow(
+        'Choices: false'
+      );
+      expect(() => build({ validate: () => false }).parse(['--foo='])).toThrow(
+        'Validation failed'
+      );
+      expect(build({ coerce: () => 'yes' }).parse(['--foo='])).toEqual({
+        foo: 'yes',
+        unmatched: [],
+      });
+    });
+
+    it('should give a oneOf option with a string member an empty value', () => {
+      expect(
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'boolean' }, { type: 'string' }],
+          })
+          .parse(['--foo=', 'qux'])
+      ).toEqual({ foo: '', unmatched: ['qux'] });
+    });
+
+    it('should keep the tokens after a oneOf option that takes no empty value', () => {
+      // Each case ends in a parse error the parser swallows, by falling back
+      // to the default or by running lenient as completion does.
+      expect(
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'number' }],
+            default: 1,
+          })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ foo: 1, bar: 'baz', unmatched: [] });
+      expect(
+        parser({ lenient: true })
+          .option('foo', { type: 'oneOf', valueTypes: [{ type: 'number' }] })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ bar: 'baz', unmatched: [] });
+      expect(
+        parser({ lenient: true })
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'string', choices: ['a'] }],
+          })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ bar: 'baz', unmatched: [] });
+    });
+
+    it('should keep the tokens after a custom parser that reads no value', () => {
+      expect(
+        parser({ extraParsers: { boolean: () => true } })
+          .option('foo', { type: 'boolean' })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ foo: true, bar: 'baz', unmatched: [] });
+    });
+  });
+
   it('should not report unresolved spellings of a long flag', () => {
     // `readArgKeys` returns both `fooBar` and `foo-bar` for `--foo-bar`; only
     // one of them is a configured key, and that is by design.
