@@ -4066,4 +4066,102 @@ describe('config writes outside forge()', () => {
       theme: 'dark',
     });
   });
+
+  describe('SDK writes with a provider registered on the root', () => {
+    beforeEach(() => {
+      fs.files['/work/tool.json'] = JSON.stringify({ theme: 'light' });
+    });
+
+    it('writes through getCommandContext', async () => {
+      const app = cli('app')
+        .option('theme', { type: 'string' })
+        .config(ConfigurationFiles.JsonFileConfigLoader, {
+          filename: 'tool.json',
+        })
+        .command('set', {
+          handler: async () => {
+            await getCommandContext(app).updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.sdk().set([]);
+
+      expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({
+        theme: 'dark',
+      });
+    });
+
+    it('writes through CLI.updateConfig', async () => {
+      const app = cli('app')
+        .option('theme', { type: 'string' })
+        .config(ConfigurationFiles.JsonFileConfigLoader, {
+          filename: 'tool.json',
+        })
+        .command('set', {
+          handler: async () => {
+            await app.updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.sdk().set([]);
+
+      expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({
+        theme: 'dark',
+      });
+    });
+  });
+
+  it('writes to the right file when forge() runs again from another directory', async () => {
+    fs.files['/a/first.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/b/second.json'] = JSON.stringify({ theme: 'b' });
+    const seen: unknown[] = [];
+    const app = cli('app', {
+      builder: (x) =>
+        x
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'first.json',
+          })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'second.json',
+          }),
+      handler: async (args) => {
+        seen.push(args.theme);
+        await getCommandContext(app).updateConfig({ theme: 'new' });
+      },
+    });
+
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/a' }));
+    await app.forge([]);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/b' }));
+    await app.forge([]);
+
+    expect(seen).toEqual(['a', 'b']);
+    expect(JSON.parse(fs.files['/a/first.json'])).toEqual({ theme: 'new' });
+    expect(JSON.parse(fs.files['/b/second.json'])).toEqual({ theme: 'new' });
+  });
+
+  it('writes through the receiver when another CLI is running', async () => {
+    fs.files['/work/a.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/work/b.json'] = JSON.stringify({ theme: 'b' });
+    const b = cli('b')
+      .option('theme', { type: 'string' })
+      .config(ConfigurationFiles.JsonFileConfigLoader, { filename: 'b.json' });
+    const a = cli('a', {
+      builder: (x) =>
+        x
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'a.json',
+          }),
+      handler: async () => {
+        await b.updateConfig({ theme: 'dark' });
+      },
+    });
+
+    await a.forge([]);
+
+    expect(JSON.parse(fs.files['/work/a.json'])).toEqual({ theme: 'a' });
+    expect(JSON.parse(fs.files['/work/b.json'])).toEqual({ theme: 'dark' });
+  });
 });

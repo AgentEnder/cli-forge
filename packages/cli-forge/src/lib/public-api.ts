@@ -766,10 +766,11 @@ export interface CLI<
   /**
    * Writes configuration values by routing each key to its owning provider.
    *
-   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`. The
-   * context-scoped form tracks per-invocation config-file resolution so
-   * writes land on the exact file that produced the current values; this
-   * CLI-level shortcut just forwards to the context at call time.
+   * Inside a running command that includes this CLI, writes go through that
+   * invocation, like `getCommandContext(cli).updateConfig(...)`. Otherwise
+   * they go through this CLI's own config providers.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    *
    * @param values Partial configuration to write.
    */

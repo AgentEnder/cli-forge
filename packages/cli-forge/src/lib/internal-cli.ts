@@ -1395,6 +1395,13 @@ export class InternalCLI<
         providerChain.unshift(providerWalk);
         providerWalk = providerWalk._parent;
       }
+
+      // Writes see the same config providers forge() would. The clone holds
+      // what the builder registered; ancestors hold the rest, root first.
+      const configWriter = cmd.parser.clone();
+      for (const ancestor of providerChain.slice(0, -1).reverse()) {
+        configWriter.inheritConfigProviders(ancestor.parser);
+      }
       const sdkContextData: ForgeContextData = {
         args: parsedArgs as Record<string, unknown>,
         commandChain: [],
@@ -1405,10 +1412,8 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: true,
         resolving: new Set(),
-        // Write through the parser this invocation parsed with. Builders
-        // ran on the clone, so its parser holds their config providers.
         updateConfig: (valuesOrUpdater) =>
-          cmd.parser.updateConfig(valuesOrUpdater as any),
+          configWriter.updateConfig(valuesOrUpdater as any),
       };
       for (const providerNode of providerChain) {
         for (const [key, reg] of providerNode.registeredProviders) {
@@ -1687,9 +1692,9 @@ export class InternalCLI<
   }
 
   /**
-   * Inside a running command this writes through that invocation's
-   * parser, like `getCommandContext(cli).updateConfig(...)`. Outside one
-   * it writes through this CLI's parser.
+   * Inside a running command that includes this CLI, this writes through
+   * that invocation, like `getCommandContext(cli).updateConfig(...)`.
+   * Otherwise it writes through this CLI's parser.
    *
    * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    */
@@ -1702,9 +1707,12 @@ export class InternalCLI<
       | Partial<TArgs>
       | ConfigurationFiles.ConfigUpdater<TArgs>
   ): Promise<void> {
-    const activeUpdate = contextStorage.getStore()?.updateConfig;
-    if (activeUpdate) {
-      return activeUpdate(valuesOrUpdater as any);
+    const active = contextStorage.getStore();
+    if (
+      active?.updateConfig &&
+      active.commandIdChain.includes(this.commandId)
+    ) {
+      return active.updateConfig(valuesOrUpdater as any);
     }
     return this.parser.updateConfig(valuesOrUpdater as any);
   }
