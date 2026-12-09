@@ -244,6 +244,25 @@ describe('short flag groups', () => {
       });
     });
 
+    it('should run the boolean member hooks of a oneOf option', () => {
+      const build = (booleanType: Record<string, unknown>) =>
+        parser().option('foo', {
+          type: 'oneOf',
+          valueTypes: [{ type: 'boolean', ...booleanType }],
+        } as never);
+
+      expect(() => build({ choices: [false] }).parse(['--foo='])).toThrow(
+        'Choices: false'
+      );
+      expect(() => build({ validate: () => false }).parse(['--foo='])).toThrow(
+        'Validation failed'
+      );
+      expect(build({ coerce: () => 'yes' }).parse(['--foo='])).toEqual({
+        foo: 'yes',
+        unmatched: [],
+      });
+    });
+
     it('should give a oneOf option with a string member an empty value', () => {
       expect(
         parser()
