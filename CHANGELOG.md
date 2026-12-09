@@ -1,3 +1,26 @@
+## 1.12.0 (2026-12-09)
+
+### 🚀 Features
+
+- **cli-forge:** add configOnly option flag for config-only fields ([#80](https://github.com/agentender/cli-forge/pull/80))
+
+### 🩹 Fixes
+
+- **cli-forge:** type providers registered in a root cli() builder ([#116](https://github.com/agentender/cli-forge/pull/116), [#103](https://github.com/agentender/cli-forge/issues/103))
+- **parser:** do not treat a false boolean as given in conflicts and implies ([#110](https://github.com/agentender/cli-forge/pull/110), [#109](https://github.com/agentender/cli-forge/issues/109))
+- **parser:** keep earlier array values when a repeated value has a comma ([#114](https://github.com/agentender/cli-forge/pull/114), [#108](https://github.com/agentender/cli-forge/issues/108))
+- **parser:** keep parsing after an empty-string argument ([#115](https://github.com/agentender/cli-forge/pull/115), [#106](https://github.com/agentender/cli-forge/issues/106))
+- **parser:** give an option an empty value for "--x=" ([#117](https://github.com/agentender/cli-forge/pull/117), [#107](https://github.com/agentender/cli-forge/issues/107))
+- **parser:** accept env prefixes that end in an underscore ([#119](https://github.com/agentender/cli-forge/pull/119), [#97](https://github.com/agentender/cli-forge/issues/97))
+- **parser:** resolve absolute JsonFile paths on Windows ([#120](https://github.com/agentender/cli-forge/pull/120), [#96](https://github.com/agentender/cli-forge/issues/96))
+- **parser:** accept option values that start with a dash ([#118](https://github.com/agentender/cli-forge/pull/118), [#113](https://github.com/agentender/cli-forge/issues/113))
+
+### ❤️ Thank You
+
+- Claude Opus 5.5
+- Craigory Coppola @AgentEnder
+- MaxKless @MaxKless
+
 ## 1.11.0 (2026-10-27)
 
 ### 🚀 Features
