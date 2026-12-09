@@ -254,6 +254,36 @@ describe('short flag groups', () => {
           .parse(['--foo=', 'qux'])
       ).toEqual({ foo: '', unmatched: ['qux'] });
     });
+
+    it('should keep the tokens after a oneOf option that takes no empty value', () => {
+      // Each case ends in a parse error the parser swallows, by falling back
+      // to the default or by running lenient as completion does.
+      expect(
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'number' }],
+            default: 1,
+          })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ foo: 1, bar: 'baz', unmatched: [] });
+      expect(
+        parser({ lenient: true })
+          .option('foo', { type: 'oneOf', valueTypes: [{ type: 'number' }] })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ bar: 'baz', unmatched: [] });
+      expect(
+        parser({ lenient: true })
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'string', choices: ['a'] }],
+          })
+          .option('bar', { type: 'string' })
+          .parse(['--foo=', '--bar', 'baz'])
+      ).toEqual({ bar: 'baz', unmatched: [] });
+    });
   });
 
   it('should not report unresolved spellings of a long flag', () => {

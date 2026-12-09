@@ -131,6 +131,8 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
   }
 
   // No non-boolean parser matched
+  consumeEmptyValue(tokens);
+
   // If we had a choices/validate failure and no fallback is appropriate, throw
   if (lastChoicesError) {
     throw new Error(lastChoicesError);
@@ -138,7 +140,6 @@ export const oneOfParser: Parser<Internal<OneOfOptionConfig<any>>> = (
 
   // If boolean is available, fall back to it (bare flag case)
   if (hasBooleanType) {
-    consumeEmptyValue(tokens);
     return true;
   }
 
