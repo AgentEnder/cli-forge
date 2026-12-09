@@ -2941,6 +2941,32 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ target: 'tgt', unmatched: [] });
     });
 
+    it('keeps an excluded parent positional from taking values of the $0 default', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = () =>
+        cli('app')
+          .positional('file', { type: 'string' })
+          .command('serve', {
+            inherits: false,
+            alias: ['$0'],
+            builder: (cmd) => cmd.positional('target', { type: 'string' }),
+            handler: (args) => {
+              results.push(args);
+            },
+          })
+          .command('other', {
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app().forge(['tgt']);
+      await app().forge(['x', 'other']);
+      expect(results).toEqual([
+        { target: 'tgt', unmatched: [] },
+        { file: 'x', unmatched: [] },
+      ]);
+    });
+
     it('fills an inherited parent positional before the subcommand positional', async () => {
       let handlerArgs: Record<string, unknown> = {};
       await cli('app')

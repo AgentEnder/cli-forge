@@ -1724,41 +1724,61 @@ export class InternalCLI<
         // levels satisfy validation.
         // The unmatchedParser intercepts subcommand tokens before
         // positional matching can greedily consume them.
+        // A filtering command aliased to $0 runs when no command is named,
+        // so plain tokens are held for it until a command turns up.
+        const defaultFilters =
+          this.builderIsFrom$0Alias &&
+          !!this.registeredCommands['$0']?.filtersInheritance();
         let discoveredCommand: string | null = null;
         let discoveredIndex = -1;
-        // Indices in `currentArgs` of plain tokens after a filtering
+        // Indices in `currentArgs` of plain tokens held for a filtering
         // command. They go to that command's level, so a parent positional
         // it does not inherit can't take them.
-        const held: number[] = [];
-        let holdPlainTokens = false;
-        const parsed = activeParser
-          .clone({
-            ...activeParser.options,
-            unmatchedParser: (arg, tokens) => {
-              if (arg.startsWith('-')) {
+        let held: number[] = [];
+        const parseLevel = (holdForDefault: boolean) => {
+          discoveredCommand = null;
+          discoveredIndex = -1;
+          held = [];
+          let holdPlainTokens = holdForDefault;
+          return activeParser
+            .clone({
+              ...activeParser.options,
+              unmatchedParser: (arg, tokens) => {
+                if (arg.startsWith('-')) {
+                  return false;
+                }
+                const index = currentArgs.length - tokens.length - 1;
+                const cmd = discoveredCommand
+                  ? undefined
+                  : currentCmd.registeredCommands[arg];
+                if (cmd && cmd.configuration) {
+                  discoveredCommand = arg;
+                  discoveredIndex = index;
+                  holdPlainTokens = cmd.filtersInheritance();
+                  return true;
+                }
+                if (holdPlainTokens) {
+                  held.push(index);
+                  return true;
+                }
                 return false;
-              }
-              const index = currentArgs.length - tokens.length - 1;
-              if (holdPlainTokens) {
-                held.push(index);
-                return true;
-              }
-              const cmd = discoveredCommand
-                ? undefined
-                : currentCmd.registeredCommands[arg];
-              if (cmd && cmd.configuration) {
-                discoveredCommand = arg;
-                discoveredIndex = index;
-                holdPlainTokens = cmd.filtersInheritance();
-                return true;
-              }
-              return false;
-            },
-            strict: false,
-            validate: false,
-            lenient: isCompletionRequest,
-          })
-          .parse(currentArgs, mergedArgs) as any;
+              },
+              strict: false,
+              validate: false,
+              lenient: isCompletionRequest,
+            })
+            .parse(currentArgs, mergedArgs) as any;
+        };
+        let parsed = parseLevel(defaultFilters);
+        // A named command means the $0 default won't run, so tokens held
+        // before it belong to this level after all.
+        if (
+          defaultFilters &&
+          discoveredCommand &&
+          held.some((index) => index < discoveredIndex)
+        ) {
+          parsed = parseLevel(false);
+        }
 
         mergeNew(mergedArgs, parsed);
 
