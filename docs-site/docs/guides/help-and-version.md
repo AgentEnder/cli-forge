@@ -17,12 +17,12 @@ Pass a callback to `.help()` to take full control of the help text. The callback
 
 The `HelpContext` object contains:
 
-| Property | Description |
-|---|---|
-| `args` | The parsed arguments at the time `--help` was invoked. Typed as `Partial<TArgs>` since the parse may not have completed. |
-| `cli` | The CLI instance for the command being helped. |
-| `renderDefaultHelp()` | Returns the full default help text. Call it to augment rather than replace. |
-| `options` | Array of visible options, each with a `renderHelpText()` method (see [below](#working-with-options-in-help-callbacks)). |
+| Property              | Description                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `args`                | The parsed arguments at the time `--help` was invoked. Typed as `Partial<TArgs>` since the parse may not have completed. |
+| `cli`                 | The CLI instance for the command being helped.                                                                           |
+| `renderDefaultHelp()` | Returns the full default help text. Call it to augment rather than replace.                                              |
+| `options`             | Array of visible options, each with a `renderHelpText()` method (see [below](#working-with-options-in-help-callbacks)).  |
 
 Because `args` includes everything parsed so far, you can vary the output based on other flags — for example, showing extra detail when `--verbose` is also passed.
 
@@ -42,26 +42,29 @@ Pass `false` to suppress help or version output:
 
 ```typescript
 cli('my-tool')
-  .help(false)    // --help won't print help text
-  .version(false) // --version won't print version
+  .help(false) // --help won't print help text
+  .version(false); // --version won't print version
 ```
 
 When disabled, the flag won't appear in help text and passing it won't trigger any special behavior — the handler runs normally as if `--help` wasn't passed.
 
-Disabling works at any command level. You can disable help on a specific subcommand while keeping it active on the root:
+Disabling is inherited. `.help(false)` or `.version(false)` on the root also turns the flag off for every subcommand, so `my-tool build --help` runs the `build` handler too.
+
+Disabling also works at any command level. You can disable help on a specific subcommand while keeping it active on the root:
 
 ```typescript
-cli('my-tool')
-  .command('internal', {
-    builder: (args) =>
-      args
-        .help(false) // no help for this subcommand
-        .option('key', { type: 'string' }),
-    handler: (args) => { /* ... */ },
-  });
+cli('my-tool').command('internal', {
+  builder: (args) =>
+    args
+      .help(false) // no help for this subcommand
+      .option('key', { type: 'string' }),
+  handler: (args) => {
+    /* ... */
+  },
+});
 ```
 
-Calling `.help(callback)` or `.version(string | callback)` after disabling re-enables the feature.
+Calling `.help()`, `.help(callback)`, `.version()` or `.version(string | callback)` after disabling re-enables the feature. On a subcommand, this re-enables it for that subcommand and its descendants even when an ancestor disabled it.
 
 ## Help callback inheritance
 
@@ -74,7 +77,9 @@ cli('my-tool')
   })
   .command('build', {
     builder: (args) => args.option('watch', { type: 'boolean' }),
-    handler: (args) => { /* ... */ },
+    handler: (args) => {
+      /* ... */
+    },
   })
   .command('serve', {
     builder: (args) =>
@@ -84,7 +89,9 @@ cli('my-tool')
           return `Server Help\n\n${renderDefaultHelp()}`;
         })
         .option('port', { type: 'number', default: 3000 }),
-    handler: (args) => { /* ... */ },
+    handler: (args) => {
+      /* ... */
+    },
   });
 ```
 
@@ -94,10 +101,10 @@ Running `my-tool build --help` uses the root help callback. Running `my-tool ser
 
 The `options` array in the help context gives you each visible (non-hidden, non-positional) option as an `OptionInfo` object:
 
-| Property | Description |
-|---|---|
-| `key` | The option's storage key (e.g. `"port"`). |
-| `config` | The full option configuration object. |
+| Property           | Description                                                                      |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `key`              | The option's storage key (e.g. `"port"`).                                        |
+| `config`           | The full option configuration object.                                            |
 | `renderHelpText()` | Renders the help line for this option, respecting any `formatHelpText` override. |
 
 This is useful for building fully custom help layouts:
@@ -134,11 +141,11 @@ By default, CLI Forge prints help text and error details when validation fails (
 
 The catch handler receives:
 
-| Parameter | Description |
-|---|---|
-| `error` | The error that was thrown. |
-| `context.cli` | The CLI instance. |
-| `context.exit(code?)` | Exit the process. Prefer this over `process.exit` for interactive shell support. |
-| `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output. |
+| Parameter                     | Description                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `error`                       | The error that was thrown.                                                       |
+| `context.cli`                 | The CLI instance.                                                                |
+| `context.exit(code?)`         | Exit the process. Prefer this over `process.exit` for interactive shell support. |
+| `context.renderDefaultHelp()` | Renders the default help text, useful for including in custom error output.      |
 
-When a `.catch()` handler is registered, it replaces the default validation error handler entirely. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` resolves with the arguments parsed before the error. Those arguments may be incomplete, for example missing a required option. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.
+When a `.catch()` handler is registered, it replaces the whole error-handler chain. That covers the default validation error handler and any handlers added with `.errorHandler()`. Async handlers are awaited. It follows `Promise.catch()` semantics: if the handler returns normally, the error is suppressed and `forge()` resolves with the arguments parsed before the error. Those arguments may be incomplete, for example missing a required option. If the handler rethrows (or throws a new error), the error propagates to callers of `forge()`.

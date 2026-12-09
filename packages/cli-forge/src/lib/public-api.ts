@@ -156,7 +156,9 @@ export type VersionCallback<TArgs extends ParsedArgs = ParsedArgs> = (
  *   for example missing a required option.
  * - If the handler rethrows (or throws a new error), the error **propagates** to the caller.
  *
- * When registered, this replaces the default validation-error handler entirely.
+ * When registered, this replaces the whole error-handler chain: the default
+ * validation-error handler and any handlers added with `.errorHandler()`.
+ * Async handlers are awaited.
  */
 export type CatchHandler<TArgs extends ParsedArgs = ParsedArgs> = (
   error: unknown,
@@ -174,7 +176,7 @@ export type CatchHandler<TArgs extends ParsedArgs = ParsedArgs> = (
      */
     renderDefaultHelp: () => string;
   }
-) => void;
+) => void | Promise<void>;
 
 /**
  * Converts a Command to its child CLI entry for TChildren tracking.
@@ -970,10 +972,10 @@ export interface CLI<
    * Allows overriding the version displayed when passing `--version`. Defaults to crawling
    * the file system to get the package.json of the currently executing command.
    *
-   * Can also be used to disable the `--version` flag by passing `false`
-   * (works at any command level), or to provide a custom version handler
-   * callback. Calling `.version(string|callback)` after `.version(false)`
-   * re-enables it.
+   * Can also be used to disable the `--version` flag by passing `false`, or to
+   * provide a custom version handler callback. Disabling applies to this command
+   * and its subcommands. Calling `.version()`, `.version(string)` or
+   * `.version(callback)` re-enables it for this command and its subcommands.
    */
   version(override: string): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   version(enabled: false): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
@@ -983,10 +985,10 @@ export interface CLI<
   /**
    * Configures the `--help` flag behavior.
    *
-   * - Pass `false` to disable `--help` for this command. The flag is still
-   *   parsed but won't trigger help output and won't appear in help text.
-   *   Works at any command level (root or subcommand).
-   *   Calling `.help(callback)` after `.help(false)` re-enables it.
+   * - Pass `false` to disable `--help` for this command and its subcommands.
+   *   The flag is still parsed but won't trigger help output and won't appear
+   *   in help text. Calling `.help()` or `.help(callback)` re-enables it for
+   *   this command and its subcommands.
    * - Pass a callback to customize help text generation for this command.
    *   The callback receives a {@link HelpContext} with the CLI instance, parsed args,
    *   configured options (each with a `renderHelpText()` method), and a
@@ -994,6 +996,7 @@ export interface CLI<
    *   If a subcommand does not have its own help callback, it will inherit from its closest
    *   ancestor that has one.
    */
+  help(): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   help(enabled: false): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   help(callback: HelpCallback<TArgs>): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   help(callbackOrEnabled?: false | HelpCallback<TArgs>): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
@@ -1005,8 +1008,9 @@ export interface CLI<
   printHelp(args?: Partial<TArgs>): void;
 
   /**
-   * Registers an error handler that replaces the default validation-error behavior
-   * (which prints help + error messages and exits). Works like `Promise.catch()`:
+   * Registers an error handler that replaces the default error-handler chain:
+   * the built-in validation-error behavior (which prints help + error messages
+   * and exits) and any handlers added with `.errorHandler()`. Works like `Promise.catch()`:
    * if the handler returns normally, the error is suppressed and `forge()` resolves
    * with the args parsed before the error. If the handler rethrows (or throws a new error), the error propagates.
    */

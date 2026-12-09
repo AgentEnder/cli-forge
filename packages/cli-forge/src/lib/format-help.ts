@@ -143,13 +143,17 @@ export function formatHelp(
  * @returns The formatted help text line for this option.
  */
 export function renderOptionHelpText(
-  option: UnknownOptionConfig & { key: string },
+  option: InternalOptionConfig,
   displayKey: string
 ): string {
   const parts = getOptionParts(option);
-  const defaultText = `  --${displayKey}${
-    parts.length ? ' - ' : ''
-  }${parts.join(' ')}`;
+  const flagColumn = buildFlagColumn(
+    displayKey,
+    getDisplayAliases(option, displayKey)
+  );
+  const defaultText = `  ${flagColumn}${parts.length ? ' - ' : ''}${parts.join(
+    ' '
+  )}`;
   if (option.formatHelpText) {
     return option.formatHelpText(option as any, defaultText);
   }

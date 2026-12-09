@@ -167,11 +167,19 @@ export class InternalCLI<
 
   private _versionOverride?: string;
 
-  private _versionDisabled = false;
+  /**
+   * `false` disables `--version`, `true` re-enables it, `undefined` inherits
+   * from the nearest ancestor.
+   */
+  private _versionEnabled?: boolean;
 
   private _versionCallback?: VersionCallback<TArgs>;
 
-  private _helpDisabled = false;
+  /**
+   * `false` disables `--help`, `true` re-enables it, `undefined` inherits
+   * from the nearest ancestor.
+   */
+  private _helpEnabled?: boolean;
 
   private _helpCallback?: HelpCallback<TArgs>;
 
@@ -625,14 +633,14 @@ export class InternalCLI<
     overrideOrCallbackOrEnabled?: string | false | VersionCallback<TArgs>
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
     if (overrideOrCallbackOrEnabled === false) {
-      this._versionDisabled = true;
+      this._versionEnabled = false;
       this._versionCallback = undefined;
       this._versionOverride = undefined;
     } else if (typeof overrideOrCallbackOrEnabled === 'function') {
-      this._versionDisabled = false;
+      this._versionEnabled = true;
       this._versionCallback = overrideOrCallbackOrEnabled;
     } else {
-      this._versionDisabled = false;
+      this._versionEnabled = true;
       this._versionOverride = overrideOrCallbackOrEnabled;
     }
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
@@ -642,10 +650,10 @@ export class InternalCLI<
     callbackOrEnabled?: false | HelpCallback<TArgs>
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
     if (callbackOrEnabled === false) {
-      this._helpDisabled = true;
+      this._helpEnabled = false;
       this._helpCallback = undefined;
-    } else if (typeof callbackOrEnabled === 'function') {
-      this._helpDisabled = false;
+    } else {
+      this._helpEnabled = true;
       this._helpCallback = callbackOrEnabled;
     }
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
@@ -706,9 +714,25 @@ export class InternalCLI<
   private getDisabledBuiltinKeys(): Set<string> | undefined {
     const cmd = this.resolveTargetCommand();
     const keys = new Set<string>();
-    if (cmd._helpDisabled) keys.add('help');
-    if (cmd._versionDisabled) keys.add('version');
+    if (!cmd.isHelpEnabled()) keys.add('help');
+    if (!cmd.isVersionEnabled()) keys.add('version');
     return keys.size > 0 ? keys : undefined;
+  }
+
+  /**
+   * Whether `--help` is active for this command. Inherits the nearest
+   * ancestor's `.help(false)` unless this command re-enables it.
+   */
+  private isHelpEnabled(): boolean {
+    return this.findInAncestors((cmd) => cmd._helpEnabled) ?? true;
+  }
+
+  /**
+   * Whether `--version` is active for this command. Inherits the nearest
+   * ancestor's `.version(false)` unless this command re-enables it.
+   */
+  private isVersionEnabled(): boolean {
+    return this.findInAncestors((cmd) => cmd._versionEnabled) ?? true;
   }
 
   /**
@@ -845,11 +869,11 @@ export class InternalCLI<
     // validation errors so that `my-app --required-opt --help` still works.
     // Version runs on the resolved `cmd`. Help runs on `this` (root) so the
     // full command chain is available for rendering.
-    if (args.version && !cmd._versionDisabled) {
+    if (args.version && cmd.isVersionEnabled()) {
       cmd.versionHandler(args as any);
       return args;
     }
-    if (args.help && !cmd._helpDisabled) {
+    if (args.help && cmd.isHelpEnabled()) {
       this.printHelp(args as any);
       return args;
     }
@@ -1252,7 +1276,7 @@ export class InternalCLI<
       // A .catch() handler replaces the default chain. If it returns
       // normally the error is suppressed; if it throws, the error propagates.
       if (this._catchHandler) {
-        this._catchHandler(e, {
+        await this._catchHandler(e, {
           cli: this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
           exit: (c) => {
             if (typeof process !== 'undefined') process.exit(c);
@@ -1706,9 +1730,9 @@ export class InternalCLI<
     clone.completionCallback = this.completionCallback;
     clone.completionConfigs = new Map(this.completionConfigs);
     clone._completionEnabled = this._completionEnabled;
-    clone._helpDisabled = this._helpDisabled;
+    clone._helpEnabled = this._helpEnabled;
     clone._helpCallback = this._helpCallback;
-    clone._versionDisabled = this._versionDisabled;
+    clone._versionEnabled = this._versionEnabled;
     clone._versionCallback = this._versionCallback;
     clone._versionOverride = this._versionOverride;
     clone._catchHandler = this._catchHandler;
