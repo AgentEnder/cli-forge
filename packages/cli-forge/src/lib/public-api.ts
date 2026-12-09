@@ -1490,6 +1490,18 @@ export type Command<
 > =
   | ({
       name: TCommandName;
+
+      /**
+       * Not supported on a command config object, because its args type
+       * can't be narrowed here. Pass the config to `command(name, options)`.
+       */
+      inherits?: never;
+
+      /**
+       * Not supported on a command config object, because its args type
+       * can't be narrowed here. Pass the config to `command(name, options)`.
+       */
+      excludes?: never;
     } & CLICommandOptions<TInitial, TArgs, THandlerReturn>)
   | CLI<TArgs, THandlerReturn>;
 

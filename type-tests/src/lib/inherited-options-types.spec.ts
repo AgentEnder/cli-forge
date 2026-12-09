@@ -121,4 +121,30 @@ describe('Inherited option types', () => {
     `);
     expect(diagnostics.join('\n')).toContain('No overload matches this call');
   });
+
+  it('rejects `inherits` on a command config object', () => {
+    const { diagnostics } = compile(`
+      app.command({
+        name: 'serve',
+        inherits: false,
+        handler: () => undefined,
+      });
+    `);
+    expect(diagnostics.join('\n')).toContain(
+      "not assignable to type 'undefined'"
+    );
+  });
+
+  it('rejects `excludes` on a command config object', () => {
+    const { diagnostics } = compile(`
+      app.commands({
+        name: 'serve',
+        excludes: ['logFile'],
+        handler: () => undefined,
+      });
+    `);
+    expect(diagnostics.join('\n')).toContain(
+      "not assignable to type 'undefined'"
+    );
+  });
 });

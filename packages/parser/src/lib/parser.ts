@@ -1325,7 +1325,7 @@ export class ArgvParser<
    * parser()
    *   .option('verbose', { type: 'boolean' })
    *   .option('logFile', { type: 'string' })
-   *   .pick(['verbose']); // ArgvParser<{ verbose: boolean }>
+   *   .pick(['verbose']); // only `verbose` is registered
    * ```
    */
   pick<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
@@ -1346,7 +1346,7 @@ export class ArgvParser<
    * parser()
    *   .option('verbose', { type: 'boolean' })
    *   .option('logFile', { type: 'string' })
-   *   .omit(['logFile']); // ArgvParser<{ verbose: boolean }>
+   *   .omit(['logFile']); // only `verbose` is registered
    * ```
    */
   omit<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
