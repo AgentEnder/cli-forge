@@ -187,6 +187,37 @@ describe('short flag groups', () => {
     ).toEqual({ name: 'a=b', unmatched: [] });
   });
 
+  describe('an "=" with nothing after it', () => {
+    it('should give a string option an empty value', () => {
+      const build = () =>
+        parser().option('name', { type: 'string', alias: ['n'] });
+
+      expect(build().parse(['--name=', 'foo'])).toEqual({
+        name: '',
+        unmatched: ['foo'],
+      });
+      expect(build().parse(['-n=', 'foo'])).toEqual({
+        name: '',
+        unmatched: ['foo'],
+      });
+    });
+
+    it('should not read the next token as the value of a number option', () => {
+      expect(() =>
+        parser().option('port', { type: 'number' }).parse(['--port=', '8080'])
+      ).toThrow('Expected a value for port');
+    });
+
+    it('should keep the tokens after a boolean option', () => {
+      expect(
+        parser()
+          .option('foo', { type: 'boolean' })
+          .positional('pos', { type: 'string' })
+          .parse(['--foo=', 'bar'])
+      ).toEqual({ foo: true, pos: 'bar', unmatched: [] });
+    });
+  });
+
   it('should not report unresolved spellings of a long flag', () => {
     // `readArgKeys` returns both `fooBar` and `foo-bar` for `--foo-bar`; only
     // one of them is a configured key, and that is by design.

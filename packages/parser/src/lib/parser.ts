@@ -870,7 +870,7 @@ export class ArgvParser<
         valueReceiver ??= appliedMembers[appliedMembers.length - 1];
         for (const member of appliedMembers) {
           const { key, configuredKey } = member;
-          if (attachedValue && member === valueReceiver) {
+          if (attachedValue !== undefined && member === valueReceiver) {
             argvClone.unshift(attachedValue);
           }
           const configuration = this.configuredOptions[

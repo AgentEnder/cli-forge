@@ -7,7 +7,7 @@ export const numberParser: Parser<Internal<NumberOptionConfig>> = ({
   tokens,
 }) => {
   const val = tokens.shift();
-  if (val === undefined) {
+  if (val === undefined || val === '') {
     throw new NoValueError();
   }
   if (isNextFlag(val)) {

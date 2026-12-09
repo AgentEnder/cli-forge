@@ -8,7 +8,7 @@ export const booleanParser: Parser<Internal<BooleanOptionConfig>> = ({
   const negated = providedFlag?.startsWith('--no-');
   const val = tokens.shift();
   const parsed = (() => {
-    if (val === undefined) {
+    if (val === undefined || val === '') {
       return true;
     }
     if (val === 'true') {
