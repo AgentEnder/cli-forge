@@ -2789,6 +2789,140 @@ describe('cliForge', () => {
       expect(getOutput()).not.toContain('--version');
     });
   });
+
+  describe('inherited options', () => {
+    function parentCli() {
+      return cli('app')
+        .option('verbose', { type: 'boolean' })
+        .option('logFile', { type: 'string' })
+        .option('dryRun', { type: 'boolean' });
+    }
+
+    it('inherits only the options listed in `inherits`', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          inherits: ['verbose'],
+          builder: (cmd) => cmd.option('port', { type: 'number' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--logFile', 'a.log', '--verbose', 'serve', '--port', '1']);
+      expect(handlerArgs).toEqual({ verbose: true, port: 1, unmatched: [] });
+    });
+
+    it('inherits everything except the options listed in `excludes`', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--logFile', 'a.log', '--dryRun', 'serve']);
+      expect(handlerArgs).toEqual({ dryRun: true, unmatched: [] });
+    });
+
+    it('treats an excluded option given after the subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('does not enforce a required parent option the subcommand does not inherit', async () => {
+      let ran = false;
+      await cli('app')
+        .option('token', { type: 'string', required: true })
+        .command('serve', {
+          inherits: false,
+          handler: () => {
+            ran = true;
+          },
+        })
+        .forge(['serve']);
+      expect(ran).toBe(true);
+    });
+
+    it('lets nested subcommands inherit from the filtered set', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          builder: (cmd) =>
+            cmd.command('dev', {
+              inherits: ['verbose'],
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['--verbose', '--dryRun', 'serve', 'dev']);
+      expect(handlerArgs).toEqual({ verbose: true, unmatched: [] });
+    });
+
+    it('leaves the parent parser untouched', async () => {
+      const app = parentCli().command('serve', {
+        inherits: false,
+        handler: () => {
+          // No side effect needed.
+        },
+      });
+      await app.forge(['serve']);
+      expect(
+        Object.keys(
+          (app as unknown as InternalCLI).getParser().configuredOptions
+        )
+      ).toEqual(['help', 'version', 'verbose', 'logFile', 'dryRun']);
+    });
+
+    it('shows only inherited options in subcommand help', async () => {
+      const { getOutput } = mockConsoleLog();
+      await parentCli()
+        .group('Logging', ['logFile', 'verbose'])
+        .command('serve', {
+          inherits: false,
+          builder: (cmd) =>
+            cmd.option('port', { type: 'number', group: 'Server' }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['serve', '--help']);
+      expect(getOutput()).toMatchInlineSnapshot(`
+        "Usage: app serve
+
+        Options:
+          --help, -h - Show help for the current command  
+          --version  - Show the version number for the CLI
+
+        Server:
+          --port"
+      `);
+    });
+
+    it('rejects `inherits` and `excludes` on the same command', () => {
+      expect(() =>
+        parentCli().command('serve', {
+          inherits: ['verbose'],
+          excludes: ['logFile'],
+          handler: () => {
+            // Not invoked.
+          },
+        } as never)
+      ).toThrowErrorMatchingInlineSnapshot(
+        `[Error: Command 'serve' sets both \`inherits\` and \`excludes\`. Use one or the other.]`
+      );
+    });
+  });
 });
 
 describe('conflicts and implies with boolean options', () => {

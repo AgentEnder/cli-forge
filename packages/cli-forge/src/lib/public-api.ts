@@ -246,6 +246,88 @@ export interface CLI<
   >;
 
   /**
+   * Registers a new command that inherits only some of this CLI's options.
+   * See {@link CommandInheritance}.
+   */
+  command<
+    TCommandArgs extends ParsedArgs & Pick<TArgs, TInherited>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TInherited extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Pick<TArgs, TInherited>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TInherited>, 'inherits'>> & {
+        excludes?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+
+  /**
+   * Registers a new command that inherits all but some of this CLI's options.
+   * See {@link CommandInheritance}.
+   */
+  command<
+    TCommandArgs extends ParsedArgs & Omit<TArgs, TExcluded>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TExcluded extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Omit<TArgs, TExcluded>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TExcluded>, 'excludes'>> & {
+        inherits?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+
+  /**
    * Registers a new command with the CLI.
    * @param key What should the new command be called?
    * @param options Settings for the new command. See {@link CLICommandOptions}.
@@ -1377,6 +1459,28 @@ export interface CLICommandOptions<
    */
   epilogue?: string;
 }
+
+/**
+ * Controls which of the parent's options a subcommand inherits. Set at most
+ * one of `inherits` and `excludes`. Leaving both unset inherits every parent
+ * option. `help` and `version` are always inherited.
+ */
+export interface CommandInheritance<TOptionKey extends PropertyKey> {
+  /**
+   * Inherit only these parent options. `false` inherits none of them.
+   */
+  inherits?: false | readonly TOptionKey[];
+
+  /**
+   * Inherit every parent option except these.
+   */
+  excludes?: readonly TOptionKey[];
+}
+
+/**
+ * The keys of `TArgs` that name options, leaving out `unmatched` and `--`.
+ */
+export type OptionKeys<TArgs> = Exclude<keyof TArgs, keyof ParsedArgs>;
 
 export type Command<
   TInitial extends ParsedArgs = any,

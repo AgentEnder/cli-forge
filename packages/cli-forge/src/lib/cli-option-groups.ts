@@ -26,7 +26,7 @@ export function readOptionGroupsForCLI(parentCLI: AnyInternalCLI) {
     registerGroupsFromCLI(command);
   }
   const parserOptions: Record<string, InternalOptionConfig> =
-    parentCLI.parser.configuredOptions;
+    command.parser.configuredOptions;
 
   for (const key in parserOptions) {
     const option = parserOptions[key];
@@ -53,6 +53,7 @@ export function readOptionGroupsForCLI(parentCLI: AnyInternalCLI) {
     };
     for (const key of groups[label].keys) {
       const option = parserOptions[key];
+      if (!option) continue;
       entry.keys.push(option);
       delete parserOptions[key];
     }

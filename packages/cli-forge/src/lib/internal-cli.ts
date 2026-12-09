@@ -37,10 +37,12 @@ import {
   CLICommandOptions,
   CLIHandlerContext,
   Command,
+  CommandInheritance,
   ErrorHandler,
   HelpCallback,
   HelpContext,
   OptionInfo,
+  OptionKeys,
   SDKCommand,
   VersionCallback,
   VersionContext,
@@ -98,6 +100,12 @@ let _internalCliIdCounter = 0;
  * `instanceof` would fail.
  */
 const CLI_FORGE_BRAND = Symbol.for('cli-forge:InternalCLI');
+
+/**
+ * Keys a subcommand always inherits. Every command registers `help` and
+ * `version`, and `unmatched` and `--` are parse results, not options.
+ */
+const ALWAYS_INHERITED = new Set(['help', 'version', 'unmatched', '--']);
 
 export class InternalCLI<
   TArgs extends ParsedArgs = ParsedArgs,
@@ -163,7 +171,8 @@ export class InternalCLI<
 
   private requiresCommand: 'IMPLICIT' | 'EXPLICIT' | false = 'IMPLICIT';
 
-  private _configuration?: CLICommandOptions<any, any>;
+  private _configuration?: CLICommandOptions<any, any> &
+    CommandInheritance<string>;
 
   private _versionOverride?: string;
 
@@ -289,7 +298,11 @@ export class InternalCLI<
     return this._configuration;
   }
 
-  private set configuration(value: CLICommandOptions<any, any> | undefined) {
+  private set configuration(
+    value:
+      | (CLICommandOptions<any, any> & CommandInheritance<string>)
+      | undefined
+  ) {
     this._configuration = value;
   }
 
@@ -389,6 +402,78 @@ export class InternalCLI<
     TProviders
   >;
   command<
+    TCommandArgs extends ParsedArgs & Pick<TArgs, TInherited>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TInherited extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Pick<TArgs, TInherited>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TInherited>, 'inherits'>> & {
+        excludes?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
+    TCommandArgs extends ParsedArgs & Omit<TArgs, TExcluded>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TExcluded extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Omit<TArgs, TExcluded>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TExcluded>, 'excludes'>> & {
+        inherits?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
     TCommandArgs extends TArgs,
     TChildHandlerReturn = void,
     TCommandName extends string = string,
@@ -422,13 +507,19 @@ export class InternalCLI<
   >;
   command(
     keyOrCommand: string | Command<any, any, any, any>,
-    options?: CLICommandOptions<any, any, any, any, any, any, any>
+    options?: CLICommandOptions<any, any, any, any, any, any, any> &
+      CommandInheritance<string>
   ): any {
     if (typeof keyOrCommand === 'string') {
       const key = keyOrCommand;
       if (!options) {
         throw new Error(
           'options must be provided when calling `command` with a string'
+        );
+      }
+      if (options.inherits !== undefined && options.excludes !== undefined) {
+        throw new Error(
+          `Command '${key}' sets both \`inherits\` and \`excludes\`. Use one or the other.`
         );
       }
       if (key === '$0' || options.alias?.includes('$0')) {
@@ -1484,7 +1575,27 @@ export class InternalCLI<
       let currentCmd: AnyInternalCLI = this;
       const executedMiddleware = new Set<(args: any) => void>();
 
-       
+      // The parser for the deepest command entered so far. A command that
+      // filters its inheritance gets a filtered copy, so the parent's parser
+      // never loses options.
+      let activeParser: ArgvParser<any> = this.parser;
+      const enterCommand = (cmd: AnyInternalCLI) => {
+        if (cmd.filtersInheritance()) {
+          activeParser = activeParser.pick(
+            Object.keys(activeParser.configuredOptions).filter((key) =>
+              cmd.inherits(key)
+            )
+          );
+          for (const key of Object.keys(mergedArgs)) {
+            if (!cmd.inherits(key)) {
+              delete mergedArgs[key];
+            }
+          }
+        }
+        cmd.parser = activeParser;
+        cmd.configuration?.builder?.(cmd as any);
+      };
+
       while (true) {
         // Non-strict parse to get current arg values for init hooks.
         // Seeded with mergedArgs so required options parsed at earlier
@@ -1492,14 +1603,22 @@ export class InternalCLI<
         // The unmatchedParser intercepts subcommand tokens before
         // positional matching can greedily consume them.
         let discoveredCommand: string | null = null;
-        const parsed = this.parser
+        let tokensAfterCommand: string[] = [];
+        const parsed = activeParser
           .clone({
-            ...this.parser.options,
-            unmatchedParser: (arg) => {
+            ...activeParser.options,
+            unmatchedParser: (arg, tokens) => {
               if (!discoveredCommand && !arg.startsWith('-')) {
                 const cmd = currentCmd.registeredCommands[arg];
                 if (cmd && cmd.configuration) {
                   discoveredCommand = arg;
+
+                  // A command that filters inheritance parses its own
+                  // tokens, so this level can't consume an option the
+                  // command does not inherit.
+                  if (cmd.filtersInheritance()) {
+                    tokensAfterCommand = tokens.splice(0);
+                  }
                   return true;
                 }
               }
@@ -1535,8 +1654,7 @@ export class InternalCLI<
         let nextCmd: AnyInternalCLI | null = null;
         if (discoveredCommand) {
           const cmd = currentCmd.registeredCommands[discoveredCommand];
-          cmd.parser = this.parser;
-          cmd.configuration?.builder?.(cmd as any);
+          enterCommand(cmd);
           this.commandChain.push(discoveredCommand);
           nextCmd = cmd;
           // An explicit subcommand was found — the $0 default path
@@ -1555,8 +1673,7 @@ export class InternalCLI<
             if (!nextCmd && !token.startsWith('-')) {
               const cmd = currentCmd.registeredCommands[token];
               if (cmd && cmd.configuration) {
-                cmd.parser = this.parser;
-                cmd.configuration.builder?.(cmd as any);
+                enterCommand(cmd);
                 this.commandChain.push(token);
                 nextCmd = cmd;
                 this.builderIsFrom$0Alias = false;
@@ -1584,7 +1701,9 @@ export class InternalCLI<
         }
         // If command found during parse, all unmatched are remaining args.
         // If command found in post-init scan, use filtered remaining args.
-        currentArgs = discoveredCommand ? unmatched : remainingArgs;
+        currentArgs = discoveredCommand
+          ? [...unmatched, ...tokensAfterCommand]
+          : remainingArgs;
         currentCmd = nextCmd;
       }
 
@@ -1638,11 +1757,11 @@ export class InternalCLI<
 
       if (allPromptProviders.length > 0 || allPromptConfigs.size > 0) {
         const promptedValues = await resolvePrompts({
-          configuredOptions: this.parser.configuredOptions as Record<
+          configuredOptions: activeParser.configuredOptions as Record<
             string,
             any
           >,
-          configuredImplies: this.parser.configuredImplies,
+          configuredImplies: activeParser.configuredImplies,
           promptConfigs: allPromptConfigs,
           providers: allPromptProviders,
           currentArgs: mergedArgs,
@@ -1657,9 +1776,9 @@ export class InternalCLI<
       }
 
       try {
-        argv = this.parser
+        argv = activeParser
           .clone({
-            ...this.parser.options,
+            ...activeParser.options,
             unmatchedParser: () => false,
           })
           .parse(currentArgs, mergedArgs) as any;
@@ -1712,6 +1831,28 @@ export class InternalCLI<
 
   getParser() {
     return this.parser.asReadonly();
+  }
+
+  /**
+   * Whether this command sets `inherits` or `excludes`.
+   */
+  private filtersInheritance(): boolean {
+    return (
+      this._configuration?.inherits !== undefined ||
+      this._configuration?.excludes !== undefined
+    );
+  }
+
+  /**
+   * Whether this command inherits the parent option or arg named `key`.
+   */
+  private inherits(key: string): boolean {
+    if (ALWAYS_INHERITED.has(key)) return true;
+    const { inherits, excludes } = this._configuration ?? {};
+    if (inherits !== undefined) {
+      return inherits !== false && inherits.includes(key);
+    }
+    return !excludes?.includes(key);
   }
 
   getSubcommands() {
