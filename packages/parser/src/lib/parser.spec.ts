@@ -151,6 +151,14 @@ describe('parser', () => {
     ).toEqual({ foo: ['hello', 'world'], unmatched: [] });
   });
 
+  it('should keep earlier values when a repeated array value is comma separated', () => {
+    expect(
+      parser()
+        .option('foo', { type: 'array', items: 'string' })
+        .parse(['--foo', 'a=1', '--foo', 'b=2,c=3'])
+    ).toEqual({ foo: ['a=1', 'b=2', 'c=3'], unmatched: [] });
+  });
+
   it('should handle space separated number arrays', () => {
     expect(
       parser()

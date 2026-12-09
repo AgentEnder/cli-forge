@@ -45,17 +45,18 @@ export const arrayParser: Parser<Internal<ArrayOptionConfig>> = <
       ? (s: string) => s as T
       : (s: string) => Number(s) as T;
   let val = tokens.shift();
-  if (val && val.includes(',')) {
-    return csvParser(val).map(coerce);
-  }
   const collected: string[] = [];
-  while (val) {
-    if (isNextFlag(val)) {
-      tokens.unshift(val);
-      break;
+  if (val && val.includes(',')) {
+    collected.push(...csvParser(val));
+  } else {
+    while (val) {
+      if (isNextFlag(val)) {
+        tokens.unshift(val);
+        break;
+      }
+      collected.push(val);
+      val = tokens.shift();
     }
-    collected.push(val);
-    val = tokens.shift();
   }
   const coerced = collected.map(coerce);
   return current ? current.concat(coerced) : coerced;
