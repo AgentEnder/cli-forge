@@ -1840,21 +1840,22 @@ export class InternalCLI<
         // Scan unmatched tokens for commands that may have been registered
         // dynamically by init hooks (these weren't in registeredCommands
         // during parse, so the unmatchedParser couldn't intercept them).
+        // Held tokens count too, since they were held for the $0 default.
         if (!nextCmd) {
-          const commandIndex = unmatched.findIndex((token) => {
+          const commandIndex = nextArgs.findIndex((token) => {
             const cmd = token.startsWith('-')
               ? undefined
               : currentCmd.registeredCommands[token];
             return !!cmd?.configuration;
           });
           if (commandIndex !== -1) {
-            const token = unmatched[commandIndex];
+            const token = nextArgs[commandIndex];
             nextCmd = currentCmd.registeredCommands[token];
-            reclaimed = enterCommand(nextCmd, unmatchedPositions[commandIndex]);
+            reclaimed = enterCommand(nextCmd, nextPositions[commandIndex]);
             this.commandChain.push(token);
             this.builderIsFrom$0Alias = false;
-            nextArgs = unmatched.filter((_, index) => index !== commandIndex);
-            nextPositions = unmatchedPositions.filter(
+            nextArgs = nextArgs.filter((_, index) => index !== commandIndex);
+            nextPositions = nextPositions.filter(
               (_, index) => index !== commandIndex
             );
           }

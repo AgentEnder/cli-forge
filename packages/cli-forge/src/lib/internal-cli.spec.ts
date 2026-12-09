@@ -2967,6 +2967,29 @@ describe('cliForge', () => {
       ]);
     });
 
+    it('finds a command registered in an init hook when a filtering command is the $0 default', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .init((app) => {
+          app.command('dyn', {
+            builder: (cmd) => cmd.positional('name', { type: 'string' }),
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .command('serve', {
+          inherits: false,
+          alias: ['$0'],
+          builder: (cmd) => cmd.option('port', { type: 'number', default: 1 }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['dyn', '--verbose', 'n']);
+      expect(handlerArgs).toEqual({ verbose: true, name: 'n', unmatched: [] });
+    });
+
     it('fills an inherited parent positional before the subcommand positional', async () => {
       let handlerArgs: Record<string, unknown> = {};
       await cli('app')
