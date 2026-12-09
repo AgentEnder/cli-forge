@@ -60,16 +60,22 @@ export type ConfigurationProvider<T, TLocation = string | URL> = {
 /**
  * Extracts the `TLocation` type parameter from a {@link ConfigurationProvider}.
  */
-export type ExtractLocation<P> = P extends ConfigurationProvider<any, infer TLoc>
+export type ExtractLocation<P> = P extends ConfigurationProvider<
+  any,
+  infer TLoc
+>
   ? TLoc
   : string | URL;
 
 /**
- * A default config path specification. Used as a framework-level option in `.config()` calls
- * to specify where a config file should be created when none exists on disk.
+ * A default config path specification. Used as a framework-level option in `.config()` calls.
+ * When the provider finds no file of its own, config is read from this location if the file
+ * exists, and written to it (creating it if needed) by `updateConfig`.
  *
  * - Static value: a path or URL to use directly.
- * - Function: called lazily; return `null` to fall through to the next provider.
+ * - Function: called at most once; return `null` to fall through to the next provider.
+ *   An async function must be resolved with `parser.resolveConfigDefaults()` before a
+ *   synchronous parse. cli-forge does this for you.
  *
  * @typeParam TLocation The location type (usually `string | URL`).
  */

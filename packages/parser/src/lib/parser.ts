@@ -1,16 +1,15 @@
 import {
   ConfigurationDocSection,
-  ConfigurationProvider,
   DefaultConfig,
   ExtractLocation,
 } from './config-files/configuration-loader';
 import {
   AggregateConfigProvider,
-  AnyConfigProvider,
   ConfigProviderRegistration,
   ConfigUpdater,
   ProviderEntry,
   isAggregateConfigProvider,
+  resolveProviderDefaults,
 } from './config-files/aggregate-config-provider';
 import { hideBin } from './helpers';
 import {
@@ -49,9 +48,7 @@ import {
   fromDashedToCamelCase,
   getEnvKey,
 } from './utils/case-transformations';
-import {
-  getEnvironmentProvider,
-} from './environment-provider';
+import { getEnvironmentProvider } from './environment-provider';
 import { isFlag, isNextFlag, readArgKeys } from './utils/flags';
 import { getConfiguredOptionKey } from './utils/get-configured-key';
 import { readDefaultValue } from './utils/read-default-value';
@@ -430,10 +427,7 @@ export class ArgvParser<
       }>
   >;
   // OneOf option overload
-  option<
-    TOption extends string,
-    const TConfig extends OneOfOptionConfig<any>
-  >(
+  option<TOption extends string, const TConfig extends OneOfOptionConfig<any>>(
     name: TOption,
     config: TConfig
   ): ArgvParser<
@@ -673,17 +667,13 @@ export class ArgvParser<
    * @param ctor The provider class constructor.
    * @param options Constructor options merged with framework options (e.g., `default`).
    */
-  config<
-    C extends new (opts: any) => ConfigProviderRegistration<TArgs>,
-  >(
+  config<C extends new (opts: any) => ConfigProviderRegistration<TArgs>>(
     ctor: C,
     options: ConstructorParameters<C>[0] & {
       default?: DefaultConfig<RegistrationLocation<InstanceType<C>>>;
     }
   ): this;
-  config<
-    C extends new (opts: any) => ConfigProviderRegistration<TArgs>,
-  >(
+  config<C extends new (opts: any) => ConfigProviderRegistration<TArgs>>(
     providerOrCtor: ConfigProviderRegistration<TArgs> | C,
     options?:
       | { default?: DefaultConfig<any> }
@@ -730,6 +720,18 @@ export class ArgvParser<
   }
 
   /**
+   * Resolves every registered config `default`. Parsing reads a provider's
+   * default file when the provider finds no file of its own, and parsing is
+   * synchronous, so await this before {@link parse} when any `default` is an
+   * async function. Each `default` runs at most once.
+   *
+   * @returns A promise only when an async `default` is still pending.
+   */
+  resolveConfigDefaults(): Promise<void> | undefined {
+    return resolveProviderDefaults(this.configuredConfigurationProviders);
+  }
+
+  /**
    * Updates configuration values by routing each key to the provider that owns it.
    * @param values Partial configuration to write.
    */
@@ -743,6 +745,7 @@ export class ArgvParser<
   async updateConfig(
     valuesOrUpdater: Partial<TArgs> | ConfigUpdater<TArgs>
   ): Promise<void> {
+    await this.resolveConfigDefaults();
     if (!this.cachedAggregate) {
       this.cachedAggregate = new AggregateConfigProvider(
         this.configuredConfigurationProviders
@@ -837,7 +840,9 @@ export class ArgvParser<
    * @returns The parsed arguments
    */
   parse(
-    argv: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : [],
+    argv: string[] = typeof process !== 'undefined'
+      ? hideBin(process.argv)
+      : [],
     alreadyParsed?: Record<string, unknown>
   ) {
     const argvClone = [...argv];
@@ -896,7 +901,9 @@ export class ArgvParser<
           ),
         }));
         // Handles unmatched flags - only unmatched if NONE of the keys match
-        if (resolved.every(({ configuredKey }) => configuredKey === undefined)) {
+        if (
+          resolved.every(({ configuredKey }) => configuredKey === undefined)
+        ) {
           if (this.options.unmatchedParser(arg, argvClone, this)) {
             arg = argvClone.shift();
             continue;
@@ -976,9 +983,8 @@ export class ArgvParser<
           if (receivedValue !== undefined) {
             argvClone.unshift(receivedValue);
           }
-          const configuration = this.configuredOptions[
-            configuredKey as keyof TArgs
-          ];
+          const configuration =
+            this.configuredOptions[configuredKey as keyof TArgs];
           const value = tryParseValue(
             this.parserMap[configuration.type],
             {
@@ -1053,10 +1059,7 @@ export class ArgvParser<
           : this.normalizeOptions(result)
       ) as TArgs;
     }
-    return this.validateAndNormalizeResults(
-      result,
-      unmatchedOrigins
-    ) as TArgs;
+    return this.validateAndNormalizeResults(result, unmatchedOrigins) as TArgs;
   }
 
   private normalizeOptions(result: any) {
@@ -1315,7 +1318,9 @@ export class ArgvParser<
       this.cachedAggregate = new AggregateConfigProvider(
         this.configuredConfigurationProviders
       );
-      this.cachedConfig = this.cachedAggregate.load(getEnvironmentProvider().cwd());
+      this.cachedConfig = this.cachedAggregate.load(
+        getEnvironmentProvider().cwd()
+      );
       this.cachedConfigKey = this.configuredConfigurationProviders.length;
     }
     return this.cachedConfig?.[configuration.key as keyof TArgs];
@@ -1551,9 +1556,9 @@ function validateOption<TConfig extends Internal<UnknownOptionConfig>, TVal>(
   if (optionConfig.type === 'oneOf') {
     if (optionConfig.required && value === undefined) {
       const e = new Error(
-        `Missing required${optionConfig.positional ? ' positional' : ''} option ${
-          optionConfig.key
-        }`
+        `Missing required${
+          optionConfig.positional ? ' positional' : ''
+        } option ${optionConfig.key}`
       );
       delete e.stack;
       throw e;
@@ -1675,10 +1680,7 @@ export class ValidationFailedError<T> extends AggregateError {
 }
 
 export class UnknownArgumentError extends Error {
-  constructor(
-    public input: string,
-    public suggestions: string[] = []
-  ) {
+  constructor(public input: string, public suggestions: string[] = []) {
     super(`Unknown argument: ${input}`);
     this.name = 'UnknownArgumentError';
     delete this.stack;

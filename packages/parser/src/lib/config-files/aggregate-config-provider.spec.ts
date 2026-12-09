@@ -559,6 +559,7 @@ describe('AggregateConfigProvider', () => {
           default: async () => '/tmp/async-default.json',
         },
       ]);
+      await aggregate.resolveDefaults();
       aggregate.load('/root');
 
       await aggregate.updateConfig({ key: 'value' });
@@ -703,11 +704,12 @@ describe('AggregateConfigProvider', () => {
       // Mock existsSync so the fallback path is considered "on disk"
       const fs = await import('../environment-provider.js');
       const original = fs.getFileSystemProvider();
-      fs.setFileSystemProvider({
-        ...original,
-        existsSync: (p: string) =>
-          p === '/tmp/default.json' ? true : original.existsSync(p),
-      });
+      fs.setFileSystemProvider(
+        Object.assign(Object.create(original), {
+          existsSync: (p: string) =>
+            p === '/tmp/default.json' ? true : original.existsSync(p),
+        })
+      );
 
       try {
         await aggregate.updateConfig((config) => {
@@ -751,11 +753,12 @@ describe('AggregateConfigProvider', () => {
 
       const fs = await import('../environment-provider.js');
       const original = fs.getFileSystemProvider();
-      fs.setFileSystemProvider({
-        ...original,
-        existsSync: (p: string) =>
-          p === '/tmp/url-default.json' ? true : original.existsSync(p),
-      });
+      fs.setFileSystemProvider(
+        Object.assign(Object.create(original), {
+          existsSync: (p: string) =>
+            p === '/tmp/url-default.json' ? true : original.existsSync(p),
+        })
+      );
 
       try {
         await aggregate.updateConfig((config: { count?: number }) => {
@@ -794,10 +797,11 @@ describe('AggregateConfigProvider', () => {
 
       const fs = await import('../environment-provider.js');
       const original = fs.getFileSystemProvider();
-      fs.setFileSystemProvider({
-        ...original,
-        existsSync: () => true,
-      });
+      fs.setFileSystemProvider(
+        Object.assign(Object.create(original), {
+          existsSync: () => true,
+        })
+      );
 
       let seenExtends: unknown;
       try {

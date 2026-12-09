@@ -7,9 +7,21 @@ import {
 } from './parser';
 
 import 'vitest';
-import { expect, describe, it } from 'vitest';
-import { ConfigurationProvider } from './config-files/configuration-loader';
+import { afterEach, beforeEach, expect, describe, it } from 'vitest';
+import {
+  ConfigurationProvider,
+  DefaultConfig,
+} from './config-files/configuration-loader';
 import { AggregateConfigProvider } from './config-files/aggregate-config-provider';
+import { JsonFileConfigLoader } from './config-files/json-file-loader';
+import {
+  MemoryEnvironmentProvider,
+  MemoryFileSystemProvider,
+  getEnvironmentProvider,
+  getFileSystemProvider,
+  setEnvironmentProvider,
+  setFileSystemProvider,
+} from './environment-provider';
 
 interface CustomMatchers<R = unknown> {
   toThrowAggregateErrorContaining: (...expected: Array<string | Error>) => R;
@@ -325,7 +337,10 @@ describe('parser', () => {
       parser({ strict: true })
         .option('foo', { type: 'string' })
         .parse(['--foo', 'hello', '--bar', '42'])
-    ).toThrowAggregateErrorContaining('Unknown argument: --bar', 'Unknown argument: 42');
+    ).toThrowAggregateErrorContaining(
+      'Unknown argument: --bar',
+      'Unknown argument: 42'
+    );
   });
 
   it('should attach suggested options to unknown flags in strict mode', () => {
@@ -416,9 +431,7 @@ describe('parser', () => {
 
   it('should validate required options by default', () => {
     expect(() =>
-      parser()
-        .option('foo', { type: 'string', required: true })
-        .parse([])
+      parser().option('foo', { type: 'string', required: true }).parse([])
     ).toThrowAggregateErrorContaining('Missing required option foo');
   });
 
@@ -1716,9 +1729,7 @@ describe('parser.updateConfig', () => {
       updateConfig: async () => {},
     };
 
-    const p = parser()
-      .option('foo', { type: 'string' })
-      .config(provider);
+    const p = parser().option('foo', { type: 'string' }).config(provider);
 
     await expect(p.updateConfig({ foo: 'bar' })).rejects.toThrow(
       /no provider resolved/
@@ -1792,7 +1803,6 @@ describe('parser.updateConfig', () => {
     expect(writes[0]).toEqual({ alpha: 'orig', count: 6 });
   });
 });
-
 
 describe('oneOf options', () => {
   it('should parse string value for oneOf [string, boolean]', () => {
@@ -1952,3 +1962,91 @@ export async function withEnv(
     process.env = original;
   }
 }
+
+describe('config `default` locations', () => {
+  const originalFs = getFileSystemProvider();
+  const originalEnv = getEnvironmentProvider();
+  let fs: MemoryFileSystemProvider;
+
+  beforeEach(() => {
+    fs = new MemoryFileSystemProvider();
+    setFileSystemProvider(fs);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/work' }));
+  });
+
+  afterEach(() => {
+    setFileSystemProvider(originalFs);
+    setEnvironmentProvider(originalEnv);
+  });
+
+  const userTool = (defaultPath: DefaultConfig = '/home/.config/tool.json') =>
+    parser()
+      .option('theme', { type: 'string', default: 'light' })
+      .option('count', { type: 'number' })
+      .config(JsonFileConfigLoader, {
+        filename: 'tool.json',
+        default: defaultPath,
+      });
+
+  const readJson = (path: string) => JSON.parse(fs.files[path]);
+
+  it('reads a written default file back on a later parse', async () => {
+    await userTool().updateConfig({ theme: 'dark' });
+    expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+
+    expect(userTool().parse([]).theme).toBe('dark');
+  });
+
+  it('merges a default file under a resolving provider key by key', () => {
+    fs.files['/work/project.json'] = JSON.stringify({ theme: 'project' });
+    fs.files['/home/.config/tool.json'] = JSON.stringify({
+      theme: 'user',
+      count: 3,
+    });
+
+    const args = parser()
+      .option('theme', { type: 'string' })
+      .option('count', { type: 'number' })
+      .config(JsonFileConfigLoader, { filename: 'project.json' })
+      .config(JsonFileConfigLoader, {
+        filename: 'tool.json',
+        default: '/home/.config/tool.json',
+      })
+      .parse([]);
+
+    expect(args.theme).toBe('project');
+    expect(args.count).toBe(3);
+  });
+
+  it('writes updater changes back to the default file they were read from', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ count: 5 });
+
+    await userTool().updateConfig((config) => {
+      config.count = (config.count ?? 0) + 1;
+    });
+
+    expect(readJson('/home/.config/tool.json')).toEqual({ count: 6 });
+  });
+
+  it('reads and writes the cwd file when it resolves, even if empty', async () => {
+    fs.files['/work/tool.json'] = '{}';
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ count: 5 });
+
+    await userTool().updateConfig((config) => {
+      config.count = (config.count ?? 0) + 1;
+    });
+
+    expect(readJson('/work/tool.json')).toEqual({ count: 1 });
+    expect(readJson('/home/.config/tool.json')).toEqual({ count: 5 });
+  });
+
+  it('requires async defaults to be resolved before parsing', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    const p = userTool(async () => '/home/.config/tool.json');
+
+    expect(() => p.parse([])).toThrow(/resolveConfigDefaults/);
+
+    await p.resolveConfigDefaults();
+    expect(p.parse([]).theme).toBe('dark');
+  });
+});

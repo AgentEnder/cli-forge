@@ -7,17 +7,91 @@ import {
 import { toFilePath } from './utils.js';
 
 /**
- * Returns true when an object has no own enumerable properties. Used to
- * detect "nothing resolved from cwd" in {@link AggregateConfigProvider.updateConfig}
- * so the updater form can fall back to reading the default-path file.
+ * Resolved `default` locations, keyed by registration entry. Each `default`
+ * is resolved at most once, and parser clones share entries, so they share
+ * the result too.
  */
-function isEmptyObject(value: unknown): boolean {
+const resolvedDefaults = new WeakMap<object, string | URL | null>();
+
+/** In-flight async `default` resolutions, so each function runs once. */
+const pendingDefaults = new WeakMap<object, Promise<void>>();
+
+/**
+ * Resolves every `default` in the given entries. Sync values resolve
+ * immediately. Returns a promise only when an async `default` is pending,
+ * so callers that must stay synchronous can skip the await.
+ */
+export function resolveProviderDefaults(
+  entries: readonly ProviderEntry<any>[]
+): Promise<void> | undefined {
+  const pending: Promise<void>[] = [];
+  for (const entry of entries) {
+    if (entry.default == null || resolvedDefaults.has(entry)) continue;
+    const inFlight = pendingDefaults.get(entry);
+    if (inFlight) {
+      pending.push(inFlight);
+      continue;
+    }
+    const value =
+      typeof entry.default === 'function' ? entry.default() : entry.default;
+    if (isPromiseLike(value)) {
+      const settle = Promise.resolve(value).then((resolved) => {
+        resolvedDefaults.set(entry, resolved ?? null);
+        pendingDefaults.delete(entry);
+      });
+      pendingDefaults.set(entry, settle);
+      pending.push(settle);
+    } else {
+      resolvedDefaults.set(entry, value ?? null);
+    }
+  }
+  return pending.length > 0
+    ? Promise.all(pending).then(() => undefined)
+    : undefined;
+}
+
+function resolveDefaultSync(entry: ProviderEntry<any>): string | URL | null {
+  const cached = resolvedDefaults.get(entry);
+  if (cached !== undefined) return cached;
+  if (entry.default == null) return null;
+  const value =
+    typeof entry.default === 'function' ? entry.default() : entry.default;
+  if (isPromiseLike(value)) {
+    // Keep the result so a later resolve call doesn't run the function again.
+    const settle = Promise.resolve(value).then((resolved) => {
+      resolvedDefaults.set(entry, resolved ?? null);
+      pendingDefaults.delete(entry);
+    });
+    settle.catch(() => undefined);
+    pendingDefaults.set(entry, settle);
+    throw new Error(
+      'A configuration provider has an async `default` that has not been resolved yet. ' +
+        'Call `await parser.resolveConfigDefaults()` (or `await aggregate.resolveDefaults()`) before loading.'
+    );
+  }
+  resolvedDefaults.set(entry, value ?? null);
+  return value ?? null;
+}
+
+function isPromiseLike(
+  value: unknown
+): value is PromiseLike<string | URL | null> {
   return (
     typeof value === 'object' &&
     value !== null &&
-    Object.keys(value as object).length === 0
+    typeof (value as { then?: unknown }).then === 'function'
   );
 }
+
+type LoadResult<T> = {
+  own: Partial<T>;
+  extendsRef?: string;
+  /** Directory that a relative `extends` resolves against. */
+  extendsBase?: string;
+  /** Leaf provider that owns every key in `own`, when known. */
+  owner?: AnyProvider<T>;
+  childProvenance?: Map<string, AnyProvider<T>>;
+};
 
 /**
  * A leaf ConfigurationProvider with any location type.
@@ -42,7 +116,7 @@ export type ConfigProviderRegistration<T> =
  */
 export type ProviderEntry<T> = {
   provider: AnyConfigProvider<T>;
-  /** Framework-level default path for when no config file exists on disk. */
+  /** Location read from and written to when the provider resolves no file. */
   default?: DefaultConfig<any>;
 };
 
@@ -87,10 +161,25 @@ export class AggregateConfigProvider<T> {
    */
   private lastConfigurationRoot?: string;
 
+  /**
+   * After {@link load} is called, maps each leaf provider that was read from
+   * its `default` location to that location, so writes go back to it.
+   */
+  private defaultLocations = new Map<AnyProvider<T>, string | URL>();
+
   constructor(providers: (AnyConfigProvider<T> | ProviderEntry<T>)[]) {
     this.entries = providers.map((p) =>
       isProviderEntry(p) ? p : { provider: p }
     );
+  }
+
+  /**
+   * Resolves every `default` in this aggregate, awaiting async ones.
+   * {@link load} is synchronous, so call this first when any `default`
+   * is an async function.
+   */
+  async resolveDefaults(): Promise<void> {
+    await resolveProviderDefaults(this.entries);
   }
 
   /**
@@ -122,38 +211,38 @@ export class AggregateConfigProvider<T> {
 
     // Phase 1: Load each provider's own config, separating extends references.
     // Aggregate children are loaded recursively (they handle extends internally).
-    const results = new Map<
-      AnyConfigProvider<T>,
-      {
-        own: Partial<T>;
-        extendsRef?: string;
-        childProvenance?: Map<string, AnyProvider<T>>;
-      }
-    >();
+    // A top-level entry with a `default` that resolves nothing from the
+    // configuration root reads its default file instead, when that file exists.
+    const applyDefaults = visited === undefined;
+    this.defaultLocations = new Map();
+    const results = new Map<AnyConfigProvider<T>, LoadResult<T>>();
 
-    for (const provider of this.providers) {
+    for (const entry of this.entries) {
+      const provider = entry.provider;
       if (isAggregateConfigProvider(provider)) {
         const childResult = provider.load(configurationRoot, visitedMap);
-        results.set(provider, {
-          own: childResult,
-          childProvenance: provider.provenance,
-        });
+        const fromDefault =
+          applyDefaults &&
+          !provider.findFirstResolvingProvider(configurationRoot)
+            ? this.loadDefault(entry, visitedMap)
+            : undefined;
+        results.set(
+          provider,
+          fromDefault ?? {
+            own: childResult,
+            childProvenance: provider.provenance,
+          }
+        );
       } else {
         const filename = provider.resolve(configurationRoot);
         if (filename) {
-          const filenameStr = toFilePath(filename);
-          const loaderVisited = visitedMap.get(provider) ?? new Set<string>();
-          if (loaderVisited.has(filenameStr)) {
-            throw new Error(
-              `Circular reference detected in configuration file: ${filenameStr}. This is likely caused by an "extends" property pointing to a directory which doesn't contain a configuration file.`
-            );
-          }
-          loaderVisited.add(filenameStr);
-          visitedMap.set(provider, loaderVisited);
-
-          const loaded = provider.load(filename);
-          const { extends: extendsRef, ...own } = loaded as any;
+          this.markVisited(provider, toFilePath(filename), visitedMap);
+          const { extends: extendsRef, ...own } = (provider.load(filename) ??
+            {}) as any;
           results.set(provider, { own, extendsRef });
+        } else if (applyDefaults) {
+          const fromDefault = this.loadDefault(entry, visitedMap);
+          if (fromDefault) results.set(provider, fromDefault);
         }
       }
     }
@@ -169,7 +258,12 @@ export class AggregateConfigProvider<T> {
       for (const key of Object.keys(result.own as any)) {
         if (!(key in (combined as any))) {
           (combined as any)[key] = (result.own as any)[key];
-          if (isAggregateConfigProvider(provider) && result.childProvenance) {
+          if (result.owner) {
+            this.provenance.set(key, result.owner);
+          } else if (
+            isAggregateConfigProvider(provider) &&
+            result.childProvenance
+          ) {
             const childOwner = result.childProvenance.get(key);
             if (childOwner) {
               this.provenance.set(key, childOwner);
@@ -185,24 +279,83 @@ export class AggregateConfigProvider<T> {
     // These only fill keys not already set by any explicit value.
     const fs = getFileSystemProvider();
     for (const provider of this.providers) {
-      if (isAggregateConfigProvider(provider)) continue;
       const result = results.get(provider);
       if (!result?.extendsRef) continue;
 
       const extendsRoot = result.extendsRef.startsWith('.')
-        ? fs.join(configurationRoot, result.extendsRef)
+        ? fs.join(result.extendsBase ?? configurationRoot, result.extendsRef)
         : result.extendsRef;
       const extendsAggregate = new AggregateConfigProvider<T>(this.entries);
       const extended = extendsAggregate.load(extendsRoot, visitedMap);
       for (const key of Object.keys(extended as any)) {
         if (!(key in (combined as any))) {
           (combined as any)[key] = (extended as any)[key];
-          this.provenance.set(key, provider as AnyProvider<T>);
+          this.provenance.set(
+            key,
+            result.owner ?? (provider as AnyProvider<T>)
+          );
         }
       }
     }
 
     return combined;
+  }
+
+  /**
+   * Reads an entry's `default` file, if it has one and the file exists.
+   */
+  private loadDefault(
+    entry: ProviderEntry<T>,
+    visitedMap: Map<AnyProvider<T>, Set<string>>
+  ): LoadResult<T> | undefined {
+    const target = this.defaultTarget(entry);
+    if (!target) return undefined;
+    const fs = getFileSystemProvider();
+    const filePath = toFilePath(target.targetPath);
+    if (!fs.existsSync(filePath)) return undefined;
+
+    this.markVisited(target.provider, filePath, visitedMap);
+    this.defaultLocations.set(target.provider, target.targetPath);
+    const { extends: extendsRef, ...own } = (target.provider.load(
+      target.targetPath
+    ) ?? {}) as any;
+    return {
+      own,
+      extendsRef,
+      extendsBase: fs.dirname(filePath),
+      owner: target.provider,
+    };
+  }
+
+  private markVisited(
+    provider: AnyProvider<T>,
+    filePath: string,
+    visitedMap: Map<AnyProvider<T>, Set<string>>
+  ) {
+    const loaderVisited = visitedMap.get(provider) ?? new Set<string>();
+    if (loaderVisited.has(filePath)) {
+      throw new Error(
+        `Circular reference detected in configuration file: ${filePath}. This is likely caused by an "extends" property pointing to a directory which doesn't contain a configuration file.`
+      );
+    }
+    loaderVisited.add(filePath);
+    visitedMap.set(provider, loaderVisited);
+  }
+
+  /**
+   * The writable leaf provider and resolved location for an entry's
+   * `default`, or undefined when it has none or it resolves to null.
+   */
+  private defaultTarget(
+    entry: ProviderEntry<T>
+  ): { provider: AnyProvider<T>; targetPath: string | URL } | undefined {
+    if (entry.default == null) return undefined;
+    const provider = isAggregateConfigProvider(entry.provider)
+      ? this.findFirstLeafProvider(entry.provider)
+      : entry.provider;
+    if (!provider || !provider.updateConfig) return undefined;
+    const targetPath = resolveDefaultSync(entry);
+    return targetPath == null ? undefined : { provider, targetPath };
   }
 
   /**
@@ -225,9 +378,11 @@ export class AggregateConfigProvider<T> {
   async updateConfig(
     valuesOrUpdater: Partial<T> | ConfigUpdater<T>
   ): Promise<void> {
+    await resolveProviderDefaults(this.entries);
+
     let values: Partial<T>;
     if (typeof valuesOrUpdater === 'function') {
-      values = await this.trackUpdates(valuesOrUpdater);
+      values = this.trackUpdates(valuesOrUpdater);
     } else {
       values = valuesOrUpdater;
     }
@@ -250,7 +405,7 @@ export class AggregateConfigProvider<T> {
 
     // If no provider resolves, try to find one with a default
     if (!fallbackProvider) {
-      const defaultResult = await this.resolveDefaultProvider();
+      const defaultResult = this.findDefaultTarget();
       if (defaultResult) {
         fallbackProvider = defaultResult.provider;
         fallbackTargetPath = defaultResult.targetPath;
@@ -274,9 +429,13 @@ export class AggregateConfigProvider<T> {
         partial: {} as Partial<T>,
       };
       (existing.partial as any)[key] = values[key];
-      // Attach targetPath only for the fallback provider when using default
-      if (owner === fallbackProvider && fallbackTargetPath) {
-        existing.targetPath = fallbackTargetPath;
+      // Write back to the default file the key was read from, or to the
+      // fallback default when no provider resolves.
+      const targetPath =
+        this.defaultLocations.get(owner) ??
+        (owner === fallbackProvider ? fallbackTargetPath : undefined);
+      if (targetPath) {
+        existing.targetPath = targetPath;
       }
       updatesByProvider.set(owner, existing);
     }
@@ -297,55 +456,15 @@ export class AggregateConfigProvider<T> {
   /**
    * Runs an updater function against a proxy of the merged config,
    * returning only the properties that were set during the callback.
-   *
-   * The proxy target is computed from:
-   *
-   * 1. The merged result of {@link load} against the current configuration
-   *    root. This sees any provider whose `resolve()` finds a file.
-   * 2. As a fallback, the default-path file of the first provider with a
-   *    `default` option, if that file exists on disk. This allows
-   *    read-modify-write updaters to see the most recently persisted
-   *    state even when the file lives outside the configuration root
-   *    (e.g. a user-level config in `~/.config/my-tool/config.json`).
-   *
-   * Without (2), a sequence like `init` → write via default path →
-   * later `app.updateConfig(config => config.count + 1)` would always
-   * see `count === undefined` because `load(cwd)` never touches the
-   * default-path file.
    */
-  private async trackUpdates(updater: ConfigUpdater<T>): Promise<Partial<T>> {
+  private trackUpdates(updater: ConfigUpdater<T>): Partial<T> {
     if (!this.lastConfigurationRoot) {
       throw new Error(
         'Cannot use updater function: config has not been loaded yet. Call load() first.'
       );
     }
     // Re-load to get the current merged config
-    let current = this.load(this.lastConfigurationRoot);
-
-    // Nothing resolved from cwd — try the default-path file as a fallback.
-    // This keeps updater-form reads consistent with updateConfig writes
-    // when the only on-disk config lives at a framework-managed default.
-    if (isEmptyObject(current) && this.provenance.size === 0) {
-      const defaultResult = await this.resolveDefaultProvider();
-      if (defaultResult) {
-        const fs = getFileSystemProvider();
-        if (fs.existsSync(toFilePath(defaultResult.targetPath))) {
-          try {
-            const loaded = defaultResult.provider.load(
-              defaultResult.targetPath
-            );
-            const { extends: _extendsIgnored, ...rest } = (loaded ?? {}) as {
-              extends?: string;
-            } & T;
-            current = rest as T;
-          } catch {
-            // Failed to read the default-path file — leave `current` as the
-            // empty object that load() returned. The updater will see {}
-            // and can fall back to its own defaults.
-          }
-        }
-      }
-    }
+    const current = this.load(this.lastConfigurationRoot);
 
     const changes: Partial<T> = {} as Partial<T>;
     const proxy = new Proxy(current as object, {
@@ -379,30 +498,14 @@ export class AggregateConfigProvider<T> {
   }
 
   /**
-   * Iterates entries looking for the first provider with a `default` config
-   * that resolves to a non-null path. Returns the provider and resolved path.
+   * The first entry's `default` target that resolves to a non-null location.
    */
-  private async resolveDefaultProvider(): Promise<
-    { provider: AnyProvider<T>; targetPath: string | URL } | undefined
-  > {
+  private findDefaultTarget():
+    | { provider: AnyProvider<T>; targetPath: string | URL }
+    | undefined {
     for (const entry of this.entries) {
-      if (entry.default == null) continue;
-
-      const provider = isAggregateConfigProvider(entry.provider)
-        ? // For aggregate entries with a default, find the first leaf provider
-          this.findFirstLeafProvider(entry.provider)
-        : entry.provider;
-
-      if (!provider || !provider.updateConfig) continue;
-
-      const resolved =
-        typeof entry.default === 'function'
-          ? await entry.default()
-          : entry.default;
-
-      if (resolved != null) {
-        return { provider, targetPath: resolved };
-      }
+      const target = this.defaultTarget(entry);
+      if (target) return target;
     }
     return undefined;
   }
