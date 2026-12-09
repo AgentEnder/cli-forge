@@ -2081,6 +2081,62 @@ describe('config `default` locations', () => {
     expect(args.theme).toBe('dark');
   });
 
+  describe('with several filenames', () => {
+    const multiTool = () =>
+      parser()
+        .option('theme', { type: 'string' })
+        .config(JsonFileConfigLoader, {
+          filename: ['first.json', 'second.json'],
+          default: '/home/.config/tool.json',
+        });
+
+    it('ignores the default when a later filename resolves', () => {
+      fs.files['/work/second.json'] = JSON.stringify({ theme: 'project' });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      expect(multiTool().parse([]).theme).toBe('project');
+    });
+
+    it('writes to the resolving filename, not the default', async () => {
+      fs.files['/work/second.json'] = JSON.stringify({ theme: 'project' });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      await multiTool().updateConfig({ theme: 'dark' });
+
+      expect(readJson('/work/second.json')).toEqual({ theme: 'dark' });
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'user' });
+    });
+
+    it('reads the default when no filename resolves', () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      expect(multiTool().parse([]).theme).toBe('user');
+    });
+
+    it('creates the default file when no filename resolves', async () => {
+      await multiTool().updateConfig({ theme: 'dark' });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+    });
+  });
+
+  it('writes against the current directory on every update', async () => {
+    fs.files['/a/first.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/b/second.json'] = JSON.stringify({ theme: 'b' });
+    const p = parser()
+      .option('theme', { type: 'string' })
+      .config(JsonFileConfigLoader, { filename: 'first.json' })
+      .config(JsonFileConfigLoader, { filename: 'second.json' });
+
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/a' }));
+    await p.updateConfig({ theme: 'from-a' });
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/b' }));
+    await p.updateConfig({ theme: 'from-b' });
+
+    expect(readJson('/a/first.json')).toEqual({ theme: 'from-a' });
+    expect(readJson('/b/second.json')).toEqual({ theme: 'from-b' });
+  });
+
   describe('inside a registered aggregate', () => {
     const nestedTool = (defaultPath: DefaultConfig) =>
       parser()

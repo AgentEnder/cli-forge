@@ -710,6 +710,17 @@ export class ArgvParser<
     metadata?: { default?: DefaultConfig<any> }
   ) {
     const registrations = Array.isArray(providers) ? providers : [providers];
+
+    // A `default` belongs to the whole registration. Grouping the providers
+    // makes the default apply only when none of them resolves a file.
+    if (metadata?.default != null && registrations.length > 1) {
+      this.configuredConfigurationProviders.push({
+        provider: new AggregateConfigProvider<TArgs>([...registrations]),
+        ...metadata,
+      });
+      return;
+    }
+
     for (let i = 0; i < registrations.length; i++) {
       this.configuredConfigurationProviders.push(
         i === 0 && metadata
@@ -732,6 +743,20 @@ export class ArgvParser<
   }
 
   /**
+   * Places another parser's config providers ahead of this parser's own, so
+   * they win when keys overlap. Entries this parser already has are skipped.
+   * Entries are shared, so each `default` still resolves once.
+   */
+  inheritConfigProviders(from: ArgvParser<any>): this {
+    const own = new Set(this.configuredConfigurationProviders);
+    this.configuredConfigurationProviders = [
+      ...from.configuredConfigurationProviders.filter((e) => !own.has(e)),
+      ...this.configuredConfigurationProviders,
+    ];
+    return this;
+  }
+
+  /**
    * Updates configuration values by routing each key to the provider that owns it.
    * @param values Partial configuration to write.
    */
@@ -746,16 +771,17 @@ export class ArgvParser<
     valuesOrUpdater: Partial<TArgs> | ConfigUpdater<TArgs>
   ): Promise<void> {
     await this.resolveConfigDefaults();
-    if (!this.cachedAggregate) {
-      this.cachedAggregate = new AggregateConfigProvider(
-        this.configuredConfigurationProviders
-      );
-      this.cachedAggregate.load(getEnvironmentProvider().cwd());
-    }
+
+    // Load fresh on every write so ownership reflects the current directory
+    // and the providers registered now, not those of an earlier call.
+    const aggregate = new AggregateConfigProvider(
+      this.configuredConfigurationProviders
+    );
+    aggregate.load(getEnvironmentProvider().cwd());
     if (typeof valuesOrUpdater === 'function') {
-      return this.cachedAggregate.updateConfig(valuesOrUpdater);
+      return aggregate.updateConfig(valuesOrUpdater);
     }
-    return this.cachedAggregate.updateConfig(valuesOrUpdater);
+    return aggregate.updateConfig(valuesOrUpdater);
   }
 
   /**
@@ -1293,7 +1319,6 @@ export class ArgvParser<
 
   private cachedConfigKey: number | undefined;
   private cachedConfig: Partial<TArgs> | null | undefined;
-  private cachedAggregate?: AggregateConfigProvider<TArgs>;
 
   private getEnvKey(configuration: InternalOptionConfig) {
     const { envKey: configuredKey, prefix } =
@@ -1315,12 +1340,9 @@ export class ArgvParser<
       this.cachedConfig === undefined ||
       this.cachedConfigKey !== this.configuredConfigurationProviders.length
     ) {
-      this.cachedAggregate = new AggregateConfigProvider(
+      this.cachedConfig = new AggregateConfigProvider(
         this.configuredConfigurationProviders
-      );
-      this.cachedConfig = this.cachedAggregate.load(
-        getEnvironmentProvider().cwd()
-      );
+      ).load(getEnvironmentProvider().cwd());
       this.cachedConfigKey = this.configuredConfigurationProviders.length;
     }
     return this.cachedConfig?.[configuration.key as keyof TArgs];
