@@ -230,6 +230,21 @@ describe('parser', () => {
     ).toEqual({ foo: 'hello', bar: 42, unmatched: ['world', '--baz', 'true'] });
   });
 
+  it('should keep parsing after an empty-string argument', () => {
+    expect(
+      parser().option('token', { type: 'string' }).parse(['', '--token', 'abc'])
+    ).toEqual({ token: 'abc', unmatched: [''] });
+  });
+
+  it('should match an empty-string argument to a positional', () => {
+    expect(
+      parser()
+        .positional('name', { type: 'string' })
+        .option('token', { type: 'string' })
+        .parse(['', '--token', 'abc'])
+    ).toEqual({ name: '', token: 'abc', unmatched: [] });
+  });
+
   it('should have correct typings', () => {
     const parsed = parser()
       .option('foo', {

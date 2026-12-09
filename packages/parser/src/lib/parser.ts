@@ -771,7 +771,7 @@ export class ArgvParser<
     };
     let arg = argvClone.shift();
     let matchedPositionals = 0;
-    while (arg) {
+    while (arg !== undefined) {
       if (arg === '--') {
         result['--'] = argvClone;
         break;
