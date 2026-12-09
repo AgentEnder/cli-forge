@@ -2838,6 +2838,94 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
     });
 
+    it('prefers an inherited option given after the subcommand over its default', async () => {
+      let port: unknown;
+      await cli('app')
+        .option('port', { type: 'number', default: 80 })
+        .command('serve', {
+          inherits: ['port'],
+          handler: (args) => {
+            port = args.port;
+          },
+        })
+        .forge(['serve', '--port', '3000']);
+      expect(port).toBe(3000);
+    });
+
+    it('lets parent middleware see inherited options given after the subcommand', async () => {
+      let seen: unknown;
+      await parentCli()
+        .middleware((args) => {
+          seen = args.verbose;
+        })
+        .command('serve', {
+          inherits: ['verbose'],
+          handler: () => {
+            // Not needed.
+          },
+        })
+        .forge(['serve', '--verbose']);
+      expect(seen).toBe(true);
+    });
+
+    it('treats an option excluded by a nested subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('group', {
+          builder: (cmd) =>
+            cmd.command('run', {
+              inherits: false,
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['group', 'run', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('treats an option excluded by a command registered in an init hook as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .init((app) => {
+          app.command('run', {
+            inherits: false,
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .forge(['run', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('filters inheritance for a command run as the $0 default', async () => {
+      const keys: string[][] = [];
+      const app = () =>
+        cli('app')
+          .option('token', { type: 'string', required: true })
+          .command('serve', {
+            inherits: false,
+            alias: ['$0'],
+            handler: (args) => {
+              keys.push(Object.keys(args));
+            },
+          });
+      await app().forge([]);
+      await app().forge(['--token', 'secret']);
+      expect(keys).toEqual([['unmatched'], ['unmatched']]);
+    });
+
+    it('drops keys added by parent middleware when invoked through the SDK', async () => {
+      const app = cli('app')
+        .middleware((args) => ({ ...args, timestamp: 1 }))
+        .command('run', {
+          inherits: false,
+          handler: (args) => ({ keys: Object.keys(args) }),
+        });
+      expect((await app.sdk().run({})).keys).toEqual(['unmatched']);
+    });
+
     it('does not enforce a required parent option the subcommand does not inherit', async () => {
       let ran = false;
       await cli('app')

@@ -107,6 +107,88 @@ const CLI_FORGE_BRAND = Symbol.for('cli-forge:InternalCLI');
  */
 const ALWAYS_INHERITED = new Set(['help', 'version', 'unmatched', '--']);
 
+/**
+ * Whether `member` is one character of the short-flag group `group`. The
+ * parser reports an unknown member of a partly known group on its own, as
+ * `-x` for `-vx`.
+ */
+function isShortFlagMember(member: string | undefined, group: string) {
+  return (
+    member !== undefined &&
+    /^-[^-]$/.test(member) &&
+    /^-[^-]/.test(group) &&
+    group.includes(member[1])
+  );
+}
+
+/**
+ * Returns the indices of the tokens in `argv`, from `start` up to any `--`,
+ * that set one of the options named in `keys`, including their values.
+ */
+function findOptionTokens(
+  parser: ArgvParser<any>,
+  keys: string[],
+  argv: string[],
+  start: number,
+  lenient: boolean
+): number[] {
+  if (keys.length === 0) {
+    return [];
+  }
+  const end = argv.indexOf('--', start);
+  const segment = argv.slice(start, end === -1 ? undefined : end);
+  const picked = parser.pick(keys as never[]);
+  const { unmatched } = picked
+    .clone({
+      ...picked.options,
+      unmatchedParser: () => false,
+      strict: false,
+      validate: false,
+      lenient,
+    })
+    .parse(segment) as { unmatched: string[] };
+
+  // `unmatched` keeps every other token, in order.
+  const found: number[] = [];
+  let next = 0;
+  segment.forEach((token, offset) => {
+    if (unmatched[next] === token) {
+      next++;
+      return;
+    }
+    while (isShortFlagMember(unmatched[next], token)) {
+      next++;
+    }
+    found.push(start + offset);
+  });
+  return found;
+}
+
+/**
+ * Maps each of `tokens`, a parse's `unmatched` tokens for the input
+ * `source`, to the position recorded for it in `positions`.
+ */
+function trackPositions(
+  tokens: string[],
+  source: string[],
+  positions: number[]
+): number[] {
+  let next = 0;
+  return tokens.map((token) => {
+    for (let index = next; index < source.length; index++) {
+      if (source[index] === token) {
+        next = index + 1;
+        return positions[index];
+      }
+      if (isShortFlagMember(token, source[index])) {
+        next = index;
+        return positions[index];
+      }
+    }
+    return -1;
+  });
+}
+
 export class InternalCLI<
   TArgs extends ParsedArgs = ParsedArgs,
   THandlerReturn = void,
@@ -1171,6 +1253,19 @@ export class InternalCLI<
       ) as THandlerReturn;
   }
 
+  /**
+   * Returns `cmd` and its ancestors, root first.
+   */
+  private collectCommandChain(cmd: AnyInternalCLI): AnyInternalCLI[] {
+    const chain: AnyInternalCLI[] = [];
+    let current: AnyInternalCLI | undefined = cmd;
+    while (current) {
+      chain.unshift(current);
+      current = current._parent;
+    }
+    return chain;
+  }
+
   sdk(): SDKCommand<TArgs, THandlerReturn, TChildren> {
     return this.buildSDKProxy(this) as SDKCommand<
       TArgs,
@@ -1225,15 +1320,30 @@ export class InternalCLI<
         };
       }
 
-      // Collect and run middleware from the command chain
-      const middlewares = self.collectMiddlewareChain(targetCmd);
-      for (const mw of middlewares) {
-        const middlewareResult = await mw(parsedArgs);
-        if (
-          middlewareResult !== void 0 &&
-          typeof middlewareResult === 'object'
-        ) {
-          parsedArgs = middlewareResult;
+      // Run middleware from root to target. A command that filters its
+      // inheritance drops the keys its ancestors' middleware added.
+      const callerKeys = new Set(Object.keys(parsedArgs));
+      const executed = new Set<(args: any) => unknown>();
+      for (const level of self.collectCommandChain(targetCmd)) {
+        if (level.filtersInheritance()) {
+          for (const key of Object.keys(parsedArgs)) {
+            if (!callerKeys.has(key) && !level.inherits(key)) {
+              delete parsedArgs[key];
+            }
+          }
+        }
+        for (const mw of level.registeredMiddleware) {
+          if (executed.has(mw)) {
+            continue;
+          }
+          executed.add(mw);
+          const middlewareResult = await mw(parsedArgs);
+          if (
+            middlewareResult !== void 0 &&
+            typeof middlewareResult === 'object'
+          ) {
+            parsedArgs = middlewareResult;
+          }
         }
       }
 
@@ -1310,24 +1420,6 @@ export class InternalCLI<
         return undefined;
       },
     });
-  }
-
-  private collectMiddlewareChain(
-    cmd: AnyInternalCLI
-  ): Array<(args: any) => unknown | Promise<unknown>> {
-    const chain: AnyInternalCLI[] = [];
-    let current: AnyInternalCLI | undefined = cmd;
-    while (current) {
-      chain.unshift(current);
-      current = current._parent;
-    }
-    const seen = new Set<(args: any) => unknown | Promise<unknown>>();
-    for (const c of chain) {
-      for (const mw of c.registeredMiddleware) {
-        seen.add(mw);
-      }
-    }
-    return [...seen];
   }
 
   enableInteractiveShell(): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
@@ -1571,6 +1663,8 @@ export class InternalCLI<
       // → run init hooks → find next command in unmatched tokens
       // → filter down. Builders stay lazy.
       let currentArgs = [...args];
+      // The index in `args` of each entry in `currentArgs`.
+      let currentPositions = args.map((_, index) => index);
       // eslint-disable-next-line @typescript-eslint/no-this-alias
       let currentCmd: AnyInternalCLI = this;
       const executedMiddleware = new Set<(args: any) => void>();
@@ -1579,21 +1673,49 @@ export class InternalCLI<
       // filters its inheritance gets a filtered copy, so the parent's parser
       // never loses options.
       let activeParser: ArgvParser<any> = this.parser;
-      const enterCommand = (cmd: AnyInternalCLI) => {
-        if (cmd.filtersInheritance()) {
-          activeParser = activeParser.pick(
-            Object.keys(activeParser.configuredOptions).filter((key) =>
-              cmd.inherits(key)
-            )
-          );
-          for (const key of Object.keys(mergedArgs)) {
-            if (!cmd.inherits(key)) {
-              delete mergedArgs[key];
-            }
+
+      // Narrows `activeParser` and `mergedArgs` to what `cmd` inherits.
+      // Ancestors have already parsed every option they know, including
+      // ones written after `cmd`. Returns the `args` indices of tokens after
+      // `position` that set an option `cmd` does not inherit, so `cmd` can
+      // parse them as its own options or report them as unknown.
+      const applyInheritance = (
+        cmd: AnyInternalCLI,
+        position: number
+      ): number[] => {
+        if (!cmd.filtersInheritance()) {
+          return [];
+        }
+        const keys = Object.keys(activeParser.configuredOptions);
+        const reclaimed = findOptionTokens(
+          activeParser,
+          keys.filter(
+            (key) =>
+              !cmd.inherits(key) &&
+              !activeParser.configuredOptions[key].positional
+          ),
+          args,
+          position + 1,
+          isCompletionRequest
+        );
+        activeParser = activeParser.pick(
+          keys.filter((key) => cmd.inherits(key))
+        );
+        for (const key of Object.keys(mergedArgs)) {
+          if (!cmd.inherits(key)) {
+            delete mergedArgs[key];
           }
         }
+        return reclaimed;
+      };
+
+      // Enters `cmd`, found at `position` in `args`, and returns the
+      // reclaimed token indices for its level to parse.
+      const enterCommand = (cmd: AnyInternalCLI, position: number) => {
+        const reclaimed = applyInheritance(cmd, position);
         cmd.parser = activeParser;
         cmd.configuration?.builder?.(cmd as any);
+        return reclaimed;
       };
 
       while (true) {
@@ -1603,7 +1725,7 @@ export class InternalCLI<
         // The unmatchedParser intercepts subcommand tokens before
         // positional matching can greedily consume them.
         let discoveredCommand: string | null = null;
-        let tokensAfterCommand: string[] = [];
+        let discoveredIndex = -1;
         const parsed = activeParser
           .clone({
             ...activeParser.options,
@@ -1612,13 +1734,7 @@ export class InternalCLI<
                 const cmd = currentCmd.registeredCommands[arg];
                 if (cmd && cmd.configuration) {
                   discoveredCommand = arg;
-
-                  // A command that filters inheritance parses its own
-                  // tokens, so this level can't consume an option the
-                  // command does not inherit.
-                  if (cmd.filtersInheritance()) {
-                    tokensAfterCommand = tokens.splice(0);
-                  }
+                  discoveredIndex = currentArgs.length - tokens.length - 1;
                   return true;
                 }
               }
@@ -1649,12 +1765,22 @@ export class InternalCLI<
           await hook(currentCmd as any, mergedArgs);
         }
 
+        const unmatched: string[] = parsed.unmatched ?? [];
+        const unmatchedPositions = trackPositions(
+          unmatched,
+          currentArgs.filter((_, index) => index !== discoveredIndex),
+          currentPositions.filter((_, index) => index !== discoveredIndex)
+        );
+
         // Build the next command if one was discovered during parsing
         // (i.e., subcommand token intercepted before positional matching)
         let nextCmd: AnyInternalCLI | null = null;
+        let nextArgs = unmatched;
+        let nextPositions = unmatchedPositions;
+        let reclaimed: number[] = [];
         if (discoveredCommand) {
           const cmd = currentCmd.registeredCommands[discoveredCommand];
-          enterCommand(cmd);
+          reclaimed = enterCommand(cmd, currentPositions[discoveredIndex]);
           this.commandChain.push(discoveredCommand);
           nextCmd = cmd;
           // An explicit subcommand was found — the $0 default path
@@ -1665,45 +1791,48 @@ export class InternalCLI<
         // Scan unmatched tokens for commands that may have been registered
         // dynamically by init hooks (these weren't in registeredCommands
         // during parse, so the unmatchedParser couldn't intercept them).
-        const unmatched: string[] = parsed.unmatched ?? [];
-        const remainingArgs: string[] = [];
-
         if (!nextCmd) {
-          for (const token of unmatched) {
-            if (!nextCmd && !token.startsWith('-')) {
-              const cmd = currentCmd.registeredCommands[token];
-              if (cmd && cmd.configuration) {
-                enterCommand(cmd);
-                this.commandChain.push(token);
-                nextCmd = cmd;
-                this.builderIsFrom$0Alias = false;
-                continue;
-              }
-            }
-            remainingArgs.push(token);
+          const commandIndex = unmatched.findIndex((token) => {
+            const cmd = token.startsWith('-')
+              ? undefined
+              : currentCmd.registeredCommands[token];
+            return !!cmd?.configuration;
+          });
+          if (commandIndex !== -1) {
+            const token = unmatched[commandIndex];
+            nextCmd = currentCmd.registeredCommands[token];
+            reclaimed = enterCommand(nextCmd, unmatchedPositions[commandIndex]);
+            this.commandChain.push(token);
+            this.builderIsFrom$0Alias = false;
+            nextArgs = unmatched.filter((_, index) => index !== commandIndex);
+            nextPositions = unmatchedPositions.filter(
+              (_, index) => index !== commandIndex
+            );
           }
         }
 
+        let rerunLevel = false;
+        if (!nextCmd && this.builderIsFrom$0Alias) {
+          // No explicit subcommand was found, so the command aliased to
+          // $0 runs. Its builder replaced the root builder; run it now so
+          // its options (e.g. positionals) get registered, then re-run
+          // the loop iteration so they participate in parsing.
+          this.builderIsFrom$0Alias = false; // only run once
+          const aliased = this.registeredCommands['$0'];
+          reclaimed = aliased ? applyInheritance(aliased, -1) : [];
+          this.parser = activeParser;
+          this.configuration?.builder?.(this as any);
+          rerunLevel = true;
+        }
+
+        currentArgs = [...nextArgs, ...reclaimed.map((index) => args[index])];
+        currentPositions = [...nextPositions, ...reclaimed];
+        if (rerunLevel) {
+          continue;
+        }
         if (!nextCmd) {
-          // No explicit subcommand was found. If a $0 alias replaced
-          // the root builder, run it now so its options (e.g. positionals)
-          // get registered before the final parse.
-          if (this.builderIsFrom$0Alias) {
-            this.builderIsFrom$0Alias = false; // only run once
-            this.configuration?.builder?.(this as any);
-            // Re-run the loop iteration so the newly registered options
-            // participate in parsing.
-            currentArgs = unmatched;
-            continue;
-          }
-          currentArgs = unmatched;
           break;
         }
-        // If command found during parse, all unmatched are remaining args.
-        // If command found in post-init scan, use filtered remaining args.
-        currentArgs = discoveredCommand
-          ? [...unmatched, ...tokensAfterCommand]
-          : remainingArgs;
         currentCmd = nextCmd;
       }
 
