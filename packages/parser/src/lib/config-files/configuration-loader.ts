@@ -68,6 +68,14 @@ export type ExtractLocation<P> = P extends ConfigurationProvider<
   : string | URL;
 
 /**
+ * The location type a config registration accepts, for a single provider
+ * or an array of them.
+ */
+export type RegistrationLocation<R> = R extends readonly (infer P)[]
+  ? ExtractLocation<P>
+  : ExtractLocation<R>;
+
+/**
  * A default config path specification. Used as a framework-level option in `.config()` calls.
  * When the provider finds no file of its own, config is read from this location if the file
  * exists, and written to it (creating it if needed) by `updateConfig`.

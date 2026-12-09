@@ -137,6 +137,11 @@ export type ProviderEntry<T> = {
   provider: AnyConfigProvider<T>;
   /** Location read from and written to when the provider resolves no file. */
   default?: DefaultConfig<any>;
+  /**
+   * Providers registered alongside this one. The `default` applies only
+   * when none of them resolves a file either.
+   */
+  siblings?: readonly AnyConfigProvider<T>[];
 };
 
 /**
@@ -268,7 +273,8 @@ export class AggregateConfigProvider<T> {
         const fromDefault =
           applyDefaults &&
           provider.defaultLocations.size === 0 &&
-          !provider.findFirstResolvingProvider(configurationRoot)
+          !provider.findFirstResolvingProvider(configurationRoot) &&
+          !this.siblingResolves(entry, configurationRoot)
             ? this.loadDefault(entry, visitedMap)
             : undefined;
         results.set(
@@ -285,7 +291,10 @@ export class AggregateConfigProvider<T> {
           const { extends: extendsRef, ...own } = (provider.load(filename) ??
             {}) as any;
           results.set(provider, { own, extendsRef });
-        } else if (applyDefaults) {
+        } else if (
+          applyDefaults &&
+          !this.siblingResolves(entry, configurationRoot)
+        ) {
           const fromDefault = this.loadDefault(entry, visitedMap);
           if (fromDefault) results.set(provider, fromDefault);
         }
@@ -530,6 +539,20 @@ export class AggregateConfigProvider<T> {
     }) as T;
     updater(proxy);
     return changes;
+  }
+
+  /**
+   * Whether any provider registered alongside the entry resolves a file.
+   */
+  private siblingResolves(
+    entry: ProviderEntry<T>,
+    configurationRoot: string
+  ): boolean {
+    return (entry.siblings ?? []).some((sibling) =>
+      isAggregateConfigProvider(sibling)
+        ? !!sibling.findFirstResolvingProvider(configurationRoot)
+        : !!sibling.resolve(configurationRoot)
+    );
   }
 
   /**

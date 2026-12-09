@@ -1,7 +1,7 @@
 import {
   ConfigurationDocSection,
   DefaultConfig,
-  ExtractLocation,
+  RegistrationLocation,
 } from './config-files/configuration-loader';
 import {
   AggregateConfigProvider,
@@ -62,10 +62,6 @@ export type EnvOptionConfig = {
   reflect?: boolean;
   populate?: boolean;
 };
-
-type RegistrationLocation<R> = R extends readonly (infer P)[]
-  ? ExtractLocation<P>
-  : ExtractLocation<R>;
 
 /**
  * Base type for parsed arguments.
@@ -710,23 +706,18 @@ export class ArgvParser<
     metadata?: { default?: DefaultConfig<any> }
   ) {
     const registrations = Array.isArray(providers) ? providers : [providers];
+    if (registrations.length === 0) return;
+    const [first, ...rest] = registrations;
 
-    // A `default` belongs to the whole registration. Grouping the providers
-    // makes the default apply only when none of them resolves a file.
-    if (metadata?.default != null && registrations.length > 1) {
-      this.configuredConfigurationProviders.push({
-        provider: new AggregateConfigProvider<TArgs>([...registrations]),
-        ...metadata,
-      });
-      return;
-    }
-
-    for (let i = 0; i < registrations.length; i++) {
-      this.configuredConfigurationProviders.push(
-        i === 0 && metadata
-          ? { provider: registrations[i], ...metadata }
-          : { provider: registrations[i] }
-      );
+    // The first entry carries the `default`. Its siblings keep the default
+    // from applying while any of them resolves a file.
+    this.configuredConfigurationProviders.push(
+      metadata?.default != null
+        ? { provider: first, ...metadata, siblings: rest }
+        : { provider: first }
+    );
+    for (const provider of rest) {
+      this.configuredConfigurationProviders.push({ provider });
     }
   }
 

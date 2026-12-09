@@ -2118,6 +2118,33 @@ describe('config `default` locations', () => {
 
       expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
     });
+
+    describe('next to another provider, with the default unused', () => {
+      const withSibling = () =>
+        parser()
+          .option('theme', { type: 'string' })
+          .option('count', { type: 'number' })
+          .config(JsonFileConfigLoader, {
+            filename: ['a.json', 'b.json'],
+            default: '/home/.config/tool.json',
+          })
+          .config(JsonFileConfigLoader, { filename: 'c.json' });
+
+      it('follows extends through every registered provider', () => {
+        fs.files['/work/a.json'] = JSON.stringify({ extends: '/base' });
+        fs.files['/base/c.json'] = JSON.stringify({ count: 7 });
+
+        expect(withSibling().parse([]).count).toBe(7);
+      });
+
+      it('lets an explicit value beat an inherited one', () => {
+        fs.files['/work/a.json'] = JSON.stringify({ extends: '/base' });
+        fs.files['/base/a.json'] = JSON.stringify({ theme: 'base' });
+        fs.files['/work/c.json'] = JSON.stringify({ theme: 'explicit' });
+
+        expect(withSibling().parse([]).theme).toBe('explicit');
+      });
+    });
   });
 
   it('writes against the current directory on every update', async () => {
@@ -2199,5 +2226,30 @@ describe('config `default` locations', () => {
       expect(args.lang).toBe('en');
       expect(args.theme).toBeUndefined();
     });
+  });
+});
+
+describe('config `default` location types', () => {
+  const pathOnly: ConfigurationProvider<any, string> = {
+    resolve: () => undefined,
+    load: (path) => ({ theme: path.slice(1) }),
+  };
+  const urlOnly: ConfigurationProvider<any, URL> = {
+    resolve: () => undefined,
+    load: (url) => ({ theme: url.pathname }),
+  };
+
+  it('accepts a default that matches the provider location', () => {
+    parser()
+      .config(pathOnly, { default: '/home/tool.json' })
+      .config(urlOnly, { default: new URL('file:///home/tool.json') });
+  });
+
+  it('rejects a mismatched default', () => {
+    parser()
+      // @ts-expect-error The provider only loads string paths.
+      .config(pathOnly, { default: new URL('file:///home/tool.json') })
+      // @ts-expect-error The provider only loads URLs.
+      .config(urlOnly, { default: '/home/tool.json' });
   });
 });
