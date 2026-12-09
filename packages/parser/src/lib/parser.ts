@@ -603,7 +603,7 @@ export class ArgvParser<
 
   /**
    * Enables environment variable population for options.
-   * @param envPrefix Prefix for environment variables. The full environment variable name will be `${envPrefix}_${optionName}`.
+   * @param envPrefix Prefix for environment variables. The full environment variable name will be `${envPrefix}_${optionName}`. A trailing `_` on the prefix is optional.
    */
   env(envPrefix?: string): typeof this;
 
@@ -1130,7 +1130,7 @@ export class ArgvParser<
       );
       if (
         getEnvironmentProvider().getEnv(
-          getEnvKey(this.envPrefix ?? 'CLI', 'VERBOSE_LOGGING')
+          getEnvKey(this.envPrefix || 'CLI', 'VERBOSE_LOGGING')
         ) !== 'true'
       ) {
         error.stack = undefined;
