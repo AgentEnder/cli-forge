@@ -116,8 +116,7 @@ export class AggregateConfigProvider<T> {
     configurationRoot: string,
     visited?: Map<AnyProvider<T>, Set<string>>
   ): T {
-    const visitedMap =
-      visited ?? new Map<AnyProvider<T>, Set<string>>();
+    const visitedMap = visited ?? new Map<AnyProvider<T>, Set<string>>();
     this.provenance = new Map();
     this.lastConfigurationRoot = configurationRoot;
 
@@ -161,7 +160,7 @@ export class AggregateConfigProvider<T> {
 
     // Phase 2: Merge explicit values in registration order (first-wins).
     // Explicit values from ANY provider beat extends-derived values.
-    let combined: T = {} as T;
+    const combined: T = {} as T;
 
     for (const provider of this.providers) {
       const result = results.get(provider);
@@ -170,19 +169,13 @@ export class AggregateConfigProvider<T> {
       for (const key of Object.keys(result.own as any)) {
         if (!(key in (combined as any))) {
           (combined as any)[key] = (result.own as any)[key];
-          if (
-            isAggregateConfigProvider(provider) &&
-            result.childProvenance
-          ) {
+          if (isAggregateConfigProvider(provider) && result.childProvenance) {
             const childOwner = result.childProvenance.get(key);
             if (childOwner) {
               this.provenance.set(key, childOwner);
             }
           } else {
-            this.provenance.set(
-              key,
-              provider as AnyProvider<T>
-            );
+            this.provenance.set(key, provider as AnyProvider<T>);
           }
         }
       }
@@ -204,10 +197,7 @@ export class AggregateConfigProvider<T> {
       for (const key of Object.keys(extended as any)) {
         if (!(key in (combined as any))) {
           (combined as any)[key] = (extended as any)[key];
-          this.provenance.set(
-            key,
-            provider as AnyProvider<T>
-          );
+          this.provenance.set(key, provider as AnyProvider<T>);
         }
       }
     }
@@ -323,9 +313,7 @@ export class AggregateConfigProvider<T> {
    * see `count === undefined` because `load(cwd)` never touches the
    * default-path file.
    */
-  private async trackUpdates(
-    updater: ConfigUpdater<T>
-  ): Promise<Partial<T>> {
+  private async trackUpdates(updater: ConfigUpdater<T>): Promise<Partial<T>> {
     if (!this.lastConfigurationRoot) {
       throw new Error(
         'Cannot use updater function: config has not been loaded yet. Call load() first.'
@@ -341,10 +329,11 @@ export class AggregateConfigProvider<T> {
       const defaultResult = await this.resolveDefaultProvider();
       if (defaultResult) {
         const fs = getFileSystemProvider();
-        const path = toFilePath(defaultResult.targetPath);
-        if (fs.existsSync(path)) {
+        if (fs.existsSync(toFilePath(defaultResult.targetPath))) {
           try {
-            const loaded = defaultResult.provider.load(path);
+            const loaded = defaultResult.provider.load(
+              defaultResult.targetPath
+            );
             const { extends: _extendsIgnored, ...rest } = (loaded ?? {}) as {
               extends?: string;
             } & T;
@@ -394,8 +383,7 @@ export class AggregateConfigProvider<T> {
    * that resolves to a non-null path. Returns the provider and resolved path.
    */
   private async resolveDefaultProvider(): Promise<
-    | { provider: AnyProvider<T>; targetPath: string | URL }
-    | undefined
+    { provider: AnyProvider<T>; targetPath: string | URL } | undefined
   > {
     for (const entry of this.entries) {
       if (entry.default == null) continue;

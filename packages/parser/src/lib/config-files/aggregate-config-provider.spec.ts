@@ -152,7 +152,11 @@ describe('AggregateConfigProvider', () => {
           if (file === '/mid/.config')
             return { extends: '/base', mid: 'mid-val', root: 'mid-override' };
           if (file === '/base/.config')
-            return { base: 'base-val', mid: 'base-override', root: 'base-override' };
+            return {
+              base: 'base-val',
+              mid: 'base-override',
+              root: 'base-override',
+            };
           return {};
         },
       };
@@ -271,7 +275,9 @@ describe('AggregateConfigProvider', () => {
         load: () => ({ foo: 'fromA' }),
         updateConfig: async (updater) => {
           const result =
-            typeof updater === 'function' ? await updater({ foo: 'fromA' }) : updater;
+            typeof updater === 'function'
+              ? await updater({ foo: 'fromA' })
+              : updater;
           updatedA.push(result);
         },
       };
@@ -302,7 +308,9 @@ describe('AggregateConfigProvider', () => {
         load: () => ({ foo: 'fromA' }),
         updateConfig: async (updater) => {
           const result =
-            typeof updater === 'function' ? await updater({ foo: 'fromA' }) : updater;
+            typeof updater === 'function'
+              ? await updater({ foo: 'fromA' })
+              : updater;
           updatedA.push(result);
         },
       };
@@ -325,9 +333,9 @@ describe('AggregateConfigProvider', () => {
       const aggregate = new AggregateConfigProvider([providerA]);
       aggregate.load('/root');
 
-      await expect(
-        aggregate.updateConfig({ foo: 'newFoo' })
-      ).rejects.toThrow(/updateConfig/);
+      await expect(aggregate.updateConfig({ foo: 'newFoo' })).rejects.toThrow(
+        /updateConfig/
+      );
     });
 
     it('should throw if no providers resolve (no provenance, no fallback)', async () => {
@@ -339,9 +347,7 @@ describe('AggregateConfigProvider', () => {
       const aggregate = new AggregateConfigProvider([providerA]);
       aggregate.load('/root');
 
-      await expect(
-        aggregate.updateConfig({ foo: 'newFoo' })
-      ).rejects.toThrow();
+      await expect(aggregate.updateConfig({ foo: 'newFoo' })).rejects.toThrow();
     });
 
     it('should support updater function via proxy tracking', async () => {
@@ -596,8 +602,7 @@ describe('AggregateConfigProvider', () => {
       const defaultUpdates: any[] = [];
 
       const resolvingProvider: ConfigurationProvider<any> = {
-        resolve: (dir) =>
-          dir === '/root' ? '/root/.config.json' : undefined,
+        resolve: (dir) => (dir === '/root' ? '/root/.config.json' : undefined),
         load: () => ({ existing: true }),
         updateConfig: async (updater) => {
           const result =
@@ -627,9 +632,7 @@ describe('AggregateConfigProvider', () => {
       await aggregate.updateConfig({ newKey: 'value' } as any);
 
       // Should route to resolving provider, not the default one
-      expect(resolvedUpdates).toEqual([
-        { existing: true, newKey: 'value' },
-      ]);
+      expect(resolvedUpdates).toEqual([{ existing: true, newKey: 'value' }]);
       expect(defaultUpdates).toEqual([]);
     });
 
@@ -643,9 +646,9 @@ describe('AggregateConfigProvider', () => {
       const aggregate = new AggregateConfigProvider([provider]);
       aggregate.load('/root');
 
-      await expect(
-        aggregate.updateConfig({ foo: 'bar' })
-      ).rejects.toThrow(/no provider resolved/);
+      await expect(aggregate.updateConfig({ foo: 'bar' })).rejects.toThrow(
+        /no provider resolved/
+      );
     });
 
     it('should support URL as default', async () => {
@@ -715,6 +718,54 @@ describe('AggregateConfigProvider', () => {
         fs.setFileSystemProvider(original);
       }
 
+      expect(onDisk).toEqual({ count: 6 });
+    });
+
+    it('updater form passes a URL default to load() unchanged', async () => {
+      const defaultUrl = new URL('file:///tmp/url-default.json');
+      let onDisk: Record<string, unknown> = { count: 5 };
+      const loadedFrom: unknown[] = [];
+
+      const provider: ConfigurationProvider<any, URL> = {
+        resolve: () => undefined,
+        load: (file) => {
+          loadedFrom.push(file);
+          if (!(file instanceof URL)) {
+            throw new Error('expected a URL');
+          }
+          return onDisk as any;
+        },
+        updateConfig: async (updater) => {
+          const next =
+            typeof updater === 'function'
+              ? await (updater as any)(onDisk)
+              : updater;
+          onDisk = next;
+        },
+      };
+
+      const aggregate = new AggregateConfigProvider([
+        { provider, default: defaultUrl },
+      ]);
+      aggregate.load('/root');
+
+      const fs = await import('../environment-provider.js');
+      const original = fs.getFileSystemProvider();
+      fs.setFileSystemProvider({
+        ...original,
+        existsSync: (p: string) =>
+          p === '/tmp/url-default.json' ? true : original.existsSync(p),
+      });
+
+      try {
+        await aggregate.updateConfig((config: { count?: number }) => {
+          config.count = (config.count ?? 0) + 1;
+        });
+      } finally {
+        fs.setFileSystemProvider(original);
+      }
+
+      expect(loadedFrom).toEqual([defaultUrl]);
       expect(onDisk).toEqual({ count: 6 });
     });
 
