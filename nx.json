@@ -11,7 +11,6 @@
     ],
     "sharedGlobals": ["{workspaceRoot}/.github/workflows/ci.yml"]
   },
-  "nxCloudAccessToken": "MDEwZTk4MGMtMGRiZC00YzhiLWEzYzktNjVkOTYxNDRhOTNjfHJlYWQtd3JpdGU=",
   "targetDefaults": [
     {
       "target": "build",
