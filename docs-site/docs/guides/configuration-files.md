@@ -149,11 +149,7 @@ Config written to ~/.config/my-tool/config.json
 
 <%= example('config-patterns').region('hybrid') %>
 
-The `default` option accepts a string path, a `URL`, or a function returning either (sync or async). The provider classes are available from the `ConfigurationFiles` namespace:
-
-```typescript
-import { ConfigurationFiles } from 'cli-forge';
-```
+The `default` option accepts a string path, a `URL`, or a function returning either (sync or async). The provider classes are available from the `ConfigurationFiles` namespace that `cli-forge` exports.
 
 ## Updating config from code
 
