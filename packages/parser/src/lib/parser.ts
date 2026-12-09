@@ -1314,6 +1314,71 @@ export class ArgvParser<
     return clone;
   }
 
+  /**
+   * Creates a new parser that holds only the listed options. The original
+   * parser is left unchanged.
+   * @param keys The options to keep.
+   * @returns A new parser with only the listed options registered.
+   *
+   * @example
+   * ```ts
+   * parser()
+   *   .option('verbose', { type: 'boolean' })
+   *   .option('logFile', { type: 'string' })
+   *   .pick(['verbose']); // ArgvParser<{ verbose: boolean }>
+   * ```
+   */
+  pick<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
+    keys: readonly K[]
+  ): ArgvParser<ParsedArgs & Pick<TArgs, K>> {
+    const kept = new Set<PropertyKey>(keys);
+    return this.cloneWithOptions((key) => kept.has(key));
+  }
+
+  /**
+   * Creates a new parser that holds every option except the listed ones. The
+   * original parser is left unchanged.
+   * @param keys The options to drop.
+   * @returns A new parser without the listed options.
+   *
+   * @example
+   * ```ts
+   * parser()
+   *   .option('verbose', { type: 'boolean' })
+   *   .option('logFile', { type: 'string' })
+   *   .omit(['logFile']); // ArgvParser<{ verbose: boolean }>
+   * ```
+   */
+  omit<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
+    keys: readonly K[]
+  ): ArgvParser<ParsedArgs & Omit<TArgs, K>> {
+    const dropped = new Set<PropertyKey>(keys);
+    return this.cloneWithOptions((key) => !dropped.has(key));
+  }
+
+  /**
+   * Clones the parser, keeping only options that pass `keep`. Conflicts and
+   * implications that name a dropped option go with it.
+   */
+  private cloneWithOptions(keep: (key: string) => boolean): ArgvParser<any> {
+    const clone = this.clone();
+    clone.configuredOptions = Object.fromEntries(
+      Object.entries(this.configuredOptions).filter(([key]) => keep(key))
+    ) as typeof clone.configuredOptions;
+    clone.configuredPositionals = this.configuredPositionals.filter((p) =>
+      keep(p.key)
+    );
+    clone.configuredConflicts = filterOptionRelations(
+      this.configuredConflicts,
+      keep
+    );
+    clone.configuredImplies = filterOptionRelations(
+      this.configuredImplies,
+      keep
+    );
+    return clone;
+  }
+
   asReadonly(): ReadonlyArgvParser<TArgs> {
     return this;
   }
@@ -1531,6 +1596,25 @@ export class UnknownOptionError extends UnknownArgumentError {
       this.message = `Unknown argument: ${input} (in ${token})`;
     }
   }
+}
+
+/**
+ * Copies a conflicts or implies map, keeping only options that pass `keep`
+ * on both sides of each relation.
+ */
+function filterOptionRelations(
+  relations: Record<string, Set<string>>,
+  keep: (key: string) => boolean
+): Record<string, Set<string>> {
+  const result: Record<string, Set<string>> = {};
+  for (const [key, related] of Object.entries(relations)) {
+    if (!keep(key)) continue;
+    const kept = new Set([...related].filter(keep));
+    if (kept.size > 0) {
+      result[key] = kept;
+    }
+  }
+  return result;
 }
 
 /**
