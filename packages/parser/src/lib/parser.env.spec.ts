@@ -72,6 +72,39 @@ describe('parser (env)', () => {
     );
   });
 
+  it('should treat a trailing underscore on the prefix as optional', async () => {
+    await withEnv({ DEMO_REPO: 'foo' }, () => {
+      expect(
+        parser()
+          .option('repo', { type: 'string' })
+          .env({ prefix: 'DEMO_' })
+          .parse([])
+      ).toEqual({ repo: 'foo', unmatched: [] });
+    });
+  });
+
+  it.each([
+    ['', 'CLI_VERBOSE_LOGGING'],
+    ['DEMO', 'DEMO_VERBOSE_LOGGING'],
+    ['DEMO_', 'DEMO_VERBOSE_LOGGING'],
+  ])(
+    'with prefix %j should keep validation stacks when %s is true',
+    async (prefix, verboseKey) => {
+      await withEnv({ [verboseKey]: 'true' }, () => {
+        let error: Error | undefined;
+        try {
+          parser()
+            .option('repo', { type: 'string', required: true })
+            .env(prefix)
+            .parse([]);
+        } catch (e) {
+          error = e as Error;
+        }
+        expect(error?.stack).toBeDefined();
+      });
+    }
+  );
+
   it('should support setting env var for single options', async () => {
     await withEnv(
       {
