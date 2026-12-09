@@ -2926,6 +2926,36 @@ describe('cliForge', () => {
       expect((await app.sdk().run({})).keys).toEqual(['unmatched']);
     });
 
+    it('keeps a parent positional the subcommand excludes from taking its values', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('file', { type: 'string' })
+        .command('serve', {
+          inherits: false,
+          builder: (cmd) => cmd.positional('target', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', 'tgt']);
+      expect(handlerArgs).toEqual({ target: 'tgt', unmatched: [] });
+    });
+
+    it('fills an inherited parent positional before the subcommand positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('file', { type: 'string' })
+        .command('serve', {
+          inherits: ['file'],
+          builder: (cmd) => cmd.positional('target', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', 'a', 'b']);
+      expect(handlerArgs).toEqual({ file: 'a', target: 'b', unmatched: [] });
+    });
+
     it('does not enforce a required parent option the subcommand does not inherit', async () => {
       let ran = false;
       await cli('app')

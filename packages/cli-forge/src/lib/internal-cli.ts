@@ -1726,17 +1726,31 @@ export class InternalCLI<
         // positional matching can greedily consume them.
         let discoveredCommand: string | null = null;
         let discoveredIndex = -1;
+        // Indices in `currentArgs` of plain tokens after a filtering
+        // command. They go to that command's level, so a parent positional
+        // it does not inherit can't take them.
+        const held: number[] = [];
+        let holdPlainTokens = false;
         const parsed = activeParser
           .clone({
             ...activeParser.options,
             unmatchedParser: (arg, tokens) => {
-              if (!discoveredCommand && !arg.startsWith('-')) {
-                const cmd = currentCmd.registeredCommands[arg];
-                if (cmd && cmd.configuration) {
-                  discoveredCommand = arg;
-                  discoveredIndex = currentArgs.length - tokens.length - 1;
-                  return true;
-                }
+              if (arg.startsWith('-')) {
+                return false;
+              }
+              const index = currentArgs.length - tokens.length - 1;
+              if (holdPlainTokens) {
+                held.push(index);
+                return true;
+              }
+              const cmd = discoveredCommand
+                ? undefined
+                : currentCmd.registeredCommands[arg];
+              if (cmd && cmd.configuration) {
+                discoveredCommand = arg;
+                discoveredIndex = index;
+                holdPlainTokens = cmd.filtersInheritance();
+                return true;
               }
               return false;
             },
@@ -1766,10 +1780,11 @@ export class InternalCLI<
         }
 
         const unmatched: string[] = parsed.unmatched ?? [];
+        const intercepted = new Set([discoveredIndex, ...held]);
         const unmatchedPositions = trackPositions(
           unmatched,
-          currentArgs.filter((_, index) => index !== discoveredIndex),
-          currentPositions.filter((_, index) => index !== discoveredIndex)
+          currentArgs.filter((_, index) => !intercepted.has(index)),
+          currentPositions.filter((_, index) => !intercepted.has(index))
         );
 
         // Build the next command if one was discovered during parsing
@@ -1777,6 +1792,20 @@ export class InternalCLI<
         let nextCmd: AnyInternalCLI | null = null;
         let nextArgs = unmatched;
         let nextPositions = unmatchedPositions;
+        if (held.length > 0) {
+          const ordered = [
+            ...unmatched.map((token, i) => ({
+              token,
+              position: unmatchedPositions[i],
+            })),
+            ...held.map((index) => ({
+              token: currentArgs[index],
+              position: currentPositions[index],
+            })),
+          ].sort((a, b) => a.position - b.position);
+          nextArgs = ordered.map(({ token }) => token);
+          nextPositions = ordered.map(({ position }) => position);
+        }
         let reclaimed: number[] = [];
         if (discoveredCommand) {
           const cmd = currentCmd.registeredCommands[discoveredCommand];
