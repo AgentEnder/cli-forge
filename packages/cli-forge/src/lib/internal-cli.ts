@@ -1643,9 +1643,13 @@ export class InternalCLI<
   config(
     provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
-  config(
-    provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>,
-    options: { default?: ConfigurationFiles.DefaultConfig<string | URL> }
+  config<R extends ConfigurationFiles.ConfigProviderRegistration<TArgs>>(
+    provider: R,
+    options: {
+      default?: ConfigurationFiles.DefaultConfig<
+        ConfigurationFiles.RegistrationLocation<R>
+      >;
+    }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   config<
     C extends new (
@@ -1655,9 +1659,7 @@ export class InternalCLI<
     ctor: C,
     options: ConstructorParameters<C>[0] & {
       default?: ConfigurationFiles.DefaultConfig<
-        InstanceType<C> extends readonly (infer P)[]
-          ? ConfigurationFiles.ExtractLocation<P>
-          : ConfigurationFiles.ExtractLocation<InstanceType<C>>
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
       >;
     }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
@@ -1669,9 +1671,7 @@ export class InternalCLI<
     providerOrCtor: ConfigurationFiles.ConfigProviderRegistration<TArgs> | C,
     options?: ConstructorParameters<C>[0] & {
       default?: ConfigurationFiles.DefaultConfig<
-        InstanceType<C> extends readonly (infer P)[]
-          ? ConfigurationFiles.ExtractLocation<P>
-          : ConfigurationFiles.ExtractLocation<InstanceType<C>>
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
       >;
     }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {

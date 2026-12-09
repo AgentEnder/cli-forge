@@ -736,9 +736,13 @@ export interface CLI<
    * @param provider The configuration provider to register.
    * @param options Framework-level options (e.g. `default`).
    */
-  config(
-    provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>,
-    options: { default?: ConfigurationFiles.DefaultConfig<string | URL> }
+  config<R extends ConfigurationFiles.ConfigProviderRegistration<TArgs>>(
+    provider: R,
+    options: {
+      default?: ConfigurationFiles.DefaultConfig<
+        ConfigurationFiles.RegistrationLocation<R>
+      >;
+    }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 
   /**
@@ -756,9 +760,7 @@ export interface CLI<
     ctor: C,
     options: ConstructorParameters<C>[0] & {
       default?: ConfigurationFiles.DefaultConfig<
-        InstanceType<C> extends readonly (infer P)[]
-          ? ConfigurationFiles.ExtractLocation<P>
-          : ConfigurationFiles.ExtractLocation<InstanceType<C>>
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
       >;
     }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;

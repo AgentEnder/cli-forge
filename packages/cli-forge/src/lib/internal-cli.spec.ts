@@ -4165,3 +4165,31 @@ describe('config writes outside forge()', () => {
     expect(JSON.parse(fs.files['/work/b.json'])).toEqual({ theme: 'dark' });
   });
 });
+
+describe('config `default` location types', () => {
+  const pathOnly: ConfigurationFiles.ConfigurationProvider<any, string> = {
+    resolve: () => undefined,
+    load: (path) => ({ theme: path.slice(1) }),
+  };
+  const urlOnly: ConfigurationFiles.ConfigurationProvider<any, URL> = {
+    resolve: () => undefined,
+    load: (url) => ({ theme: url.pathname }),
+  };
+
+  it('accepts a default that matches the provider location', () => {
+    cli('app')
+      .config(pathOnly, { default: '/home/tool.json' })
+      .config(urlOnly, { default: new URL('file:///home/tool.json') })
+      .config([pathOnly, pathOnly], { default: () => '/home/tool.json' });
+  });
+
+  it('rejects a URL default for a path-only provider', () => {
+    // @ts-expect-error The provider only loads string paths.
+    cli('app').config(pathOnly, { default: new URL('file:///home/tool.json') });
+  });
+
+  it('rejects a path default for a URL-only provider', () => {
+    // @ts-expect-error The provider only loads URLs.
+    cli('app').config(urlOnly, { default: '/home/tool.json' });
+  });
+});
