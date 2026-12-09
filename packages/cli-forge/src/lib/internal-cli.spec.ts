@@ -2342,6 +2342,103 @@ describe('cliForge', () => {
     });
   });
 
+  describe('customization on prebuilt and cloned commands', () => {
+    it('should keep a help callback set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          }).help(() => 'CUSTOM $0 HELP')
+        )
+        .forge(['--help']);
+      expect(getOutput()).toBe('CUSTOM $0 HELP');
+    });
+
+    it('should keep .help(false) set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              handlerRan = true;
+            },
+          }).help(false)
+        )
+        .forge(['--help']);
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should keep version settings set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+            .version('9.9.9')
+            .version(({ renderDefaultVersion }) => `v${renderDefaultVersion()}`)
+        )
+        .forge(['--version']);
+      expect(getOutput()).toBe('v9.9.9');
+    });
+
+    it('should keep a catch handler set on a prebuilt $0 command', async () => {
+      let caught: unknown;
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              throw new Error('boom');
+            },
+          }).catch((error) => {
+            caught = error;
+          })
+        )
+        .forge([]);
+      expect((caught as Error).message).toBe('boom');
+    });
+
+    it('should not clear root settings when a prebuilt $0 command sets none', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(() => 'ROOT HELP')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+        )
+        .forge(['--help']);
+      expect(getOutput()).toBe('ROOT HELP');
+    });
+
+    it('should keep inherited help settings on a cloned child (interactive shell help)', () => {
+      const child = cli('sub', {
+        handler: () => {
+          // unused
+        },
+      });
+      cli('test')
+        .version(false)
+        .help(({ renderDefaultHelp }) => `ROOT HELP\n${renderDefaultHelp()}`)
+        .command(child);
+
+      // The interactive shell's `help` command renders `clone().printHelp()`.
+      const output = (child as unknown as InternalCLI).clone().formatHelp();
+      expect(output).toContain('ROOT HELP');
+      expect(output).toContain('Usage:');
+      expect(output).not.toContain('--version');
+    });
+  });
+
   describe('per-option formatHelpText', () => {
     it('should use custom formatHelpText for an option', async () => {
       const { getOutput } = mockConsoleLog();

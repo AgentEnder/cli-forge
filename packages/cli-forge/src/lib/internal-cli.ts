@@ -470,6 +470,7 @@ export class InternalCLI<
       const cmd = keyOrCommand as AnyInternalCLI;
       if (cmd.name === '$0') {
         this.withRootCommandConfiguration(cmd.configuration as any);
+        this.adoptBuiltinCustomization(cmd);
         // Copy any commands registered on the $0 instance (e.g. subcommands
         // added via `.commands()` after the $0 CLI was created).
         for (const [key, subcmd] of Object.entries(cmd.registeredCommands)) {
@@ -492,6 +493,36 @@ export class InternalCLI<
       this.command<TCommandArgs>(name, configuration);
     }
     return this as any;
+  }
+
+  /**
+   * Applies the help, version and catch settings of a prebuilt `$0` command
+   * to this command. Settings the `$0` command never set are left alone.
+   */
+  private adoptBuiltinCustomization(from: AnyInternalCLI) {
+    if (from._helpEnabled === false) {
+      this.help(false);
+    } else if (from._helpEnabled === true) {
+      this.help(from._helpCallback);
+    }
+
+    if (from._versionEnabled === false) {
+      this.version(false);
+    } else if (from._versionEnabled === true) {
+      if (from._versionOverride !== undefined) {
+        this.version(from._versionOverride);
+      }
+      if (from._versionCallback) {
+        this.version(from._versionCallback);
+      }
+      if (from._versionOverride === undefined && !from._versionCallback) {
+        this.version();
+      }
+    }
+
+    if (from._catchHandler) {
+      this.catch(from._catchHandler);
+    }
   }
 
   commands(...a0: Command[] | Command[][]): any {
@@ -1116,7 +1147,7 @@ export class InternalCLI<
       }
 
       // Build context data for ALS — collect providers from root down to cmd.
-      // Use targetCmd (not the clone) because clone() does not copy _parent.
+      // Walk from targetCmd so the chain holds the registered commands.
       const providerChain: AnyInternalCLI[] = [];
       let providerWalk: AnyInternalCLI | undefined = targetCmd;
       while (providerWalk) {
@@ -1752,6 +1783,10 @@ export class InternalCLI<
     clone._versionCallback = this._versionCallback;
     clone._versionOverride = this._versionOverride;
     clone._catchHandler = this._catchHandler;
+
+    // Keep the parent so inherited help, version and catch settings still
+    // resolve. Child clones are re-parented to `clone` by `command()` above.
+    clone._parent = this._parent;
     return clone;
   }
 }
