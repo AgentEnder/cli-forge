@@ -216,6 +216,44 @@ describe('short flag groups', () => {
           .parse(['--foo=', 'bar'])
       ).toEqual({ foo: true, pos: 'bar', unmatched: [] });
     });
+
+    it('should keep the tokens after a oneOf option that falls back to boolean', () => {
+      const build = () =>
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'boolean' }, { type: 'number' }],
+          })
+          .option('bar', { type: 'string' })
+          .positional('pos', { type: 'string' });
+
+      expect(build().parse(['--foo=', '--bar', 'baz'])).toEqual({
+        foo: true,
+        bar: 'baz',
+        unmatched: [],
+      });
+      expect(build().parse(['--foo=', 'qux'])).toEqual({
+        foo: true,
+        pos: 'qux',
+        unmatched: [],
+      });
+      expect(build().parse(['--no-foo=', 'qux'])).toEqual({
+        foo: false,
+        pos: 'qux',
+        unmatched: [],
+      });
+    });
+
+    it('should give a oneOf option with a string member an empty value', () => {
+      expect(
+        parser()
+          .option('foo', {
+            type: 'oneOf',
+            valueTypes: [{ type: 'boolean' }, { type: 'string' }],
+          })
+          .parse(['--foo=', 'qux'])
+      ).toEqual({ foo: '', unmatched: ['qux'] });
+    });
   });
 
   it('should not report unresolved spellings of a long flag', () => {
