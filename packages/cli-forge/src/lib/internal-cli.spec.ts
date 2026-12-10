@@ -2873,6 +2873,41 @@ describe('cliForge', () => {
       expect(results).toEqual(['MW-pd', 'MW-foo']);
     });
 
+    it('keeps an in-place middleware change to a root array positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('files', { type: 'array', items: 'string' })
+        .middleware((args) => {
+          args.files?.push('MW');
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', 'x', 'y']);
+      expect(handlerArgs).toEqual({ files: ['x', 'y', 'MW'], unmatched: [] });
+    });
+
+    it('does not fill a root positional with a nested command name', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('target', { type: 'string' })
+        .command('one', {
+          builder: (cmd) =>
+            cmd.command('two', {
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['one', 'two']);
+      expect(handlerArgs).toEqual({ unmatched: [] });
+    });
+
     it('fills a defaulted root positional before the subcommand positional', async () => {
       let handlerArgs: Record<string, unknown> = {};
       let rootSaw: unknown;
@@ -3240,6 +3275,34 @@ describe('cliForge', () => {
         },
       });
       await app.forge(['serve']);
+      expect(
+        Object.keys(
+          (app as unknown as InternalCLI).getParser().configuredOptions
+        )
+      ).toEqual(['help', 'version', 'verbose', 'logFile', 'dryRun']);
+    });
+
+    it('leaves the root parser untouched after running a filtering $0 default', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = parentCli()
+        .command('serve', {
+          handler: (args) => {
+            results.push({ serve: args });
+          },
+        })
+        .command('def', {
+          alias: ['$0'],
+          excludes: ['verbose'],
+          handler: (args) => {
+            results.push({ def: args });
+          },
+        });
+      await app.forge(['--logFile', 'a']);
+      await app.forge(['--verbose', 'serve']);
+      expect(results).toEqual([
+        { def: { logFile: 'a', unmatched: [] } },
+        { serve: { verbose: true, unmatched: [] } },
+      ]);
       expect(
         Object.keys(
           (app as unknown as InternalCLI).getParser().configuredOptions

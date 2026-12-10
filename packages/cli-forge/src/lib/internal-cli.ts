@@ -1540,7 +1540,20 @@ export class InternalCLI<
    * @param args argv. Defaults to process.argv.slice(2)
    * @returns Promise that resolves when the handler completes.
    */
-  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) => {
+  forge = (
+    args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []
+  ) => {
+    // A filtering $0 default swaps in a narrowed parser for this run.
+    // Restore the root's own state so the next run starts from it.
+    const rootParser = this.parser;
+    const deferDefaultBuilder = this.builderIsFrom$0Alias;
+    return this.forgeOnce(args).finally(() => {
+      this.parser = rootParser;
+      this.builderIsFrom$0Alias = deferDefaultBuilder;
+    });
+  };
+
+  private forgeOnce = (args: string[]) => {
     // Accumulates parsed values across command levels.
     const mergedArgs: any = {};
 
@@ -1722,8 +1735,20 @@ export class InternalCLI<
       // Values in `mergedArgs` for parent positionals that a level filled
       // from a default or from tokens after its command, as the level
       // parsed them. The next level reads those tokens again, and its values
-      // replace these unless middleware has changed them.
+      // replace these unless middleware has changed them. A positional the
+      // next level leaves unset is cleared, because its token was a command.
       let provisional = new Map<string, unknown>();
+
+      // A copy of `value` that a later in-place change to it can't reach.
+      const snapshot = (value: unknown) =>
+        Array.isArray(value) ? [...value] : value;
+
+      // Whether `value` still holds what `snap` recorded.
+      const unchanged = (value: unknown, snap: unknown) =>
+        Array.isArray(value) && Array.isArray(snap)
+          ? value.length === snap.length &&
+            value.every((item, i) => item === snap[i])
+          : value === snap;
 
       while (true) {
         // Non-strict parse to get current arg values for init hooks.
@@ -1753,12 +1778,22 @@ export class InternalCLI<
         );
 
         mergeNew(mergedArgs, parsed);
-        for (const [key, value] of provisional) {
-          if (mergedArgs[key] === value && parsed[key] !== undefined) {
+        for (const [key, snap] of provisional) {
+          if (!unchanged(mergedArgs[key], snap)) {
+            continue;
+          }
+          if (parsed[key] === undefined) {
+            delete mergedArgs[key];
+          } else {
             mergedArgs[key] = parsed[key];
           }
         }
-        const beforeMiddleware = { ...mergedArgs };
+        const beforeMiddleware = Object.fromEntries(
+          Object.entries(mergedArgs).map(([key, value]) => [
+            key,
+            snapshot(value),
+          ])
+        );
 
         // Run middleware for this command level before init hooks,
         // so init hooks can see middleware-transformed args.
@@ -1795,7 +1830,9 @@ export class InternalCLI<
             .filter((key) => key in mergedArgs)
             .map((key) => [
               key,
-              key in beforeMiddleware ? beforeMiddleware[key] : mergedArgs[key],
+              key in beforeMiddleware
+                ? beforeMiddleware[key]
+                : snapshot(mergedArgs[key]),
             ])
         );
 
