@@ -1,4 +1,4 @@
-import{getEnvironmentProvider as e,getFileSystemProvider as t}from"./chunk-B9Au5m0g.js";function n(e){return e.replace(/[^a-zA-Z0-9_]/g,`_`)}function r(e){let t=`_${n(e)}_completions`;return`${t}() {
+import{getEnvironmentProvider as e,getFileSystemProvider as t}from"./chunk-DAPnMPHf.js";function n(e){return e.replace(/[^a-zA-Z0-9_]/g,`_`)}function r(e){let t=`_${n(e)}_completions`;return`${t}() {
   local cur_word args
   cur_word="\${COMP_WORDS[COMP_CWORD]}"
   args=("\${COMP_WORDS[@]:1:\$COMP_CWORD}")
