@@ -2790,6 +2790,92 @@ describe('cliForge', () => {
     });
   });
 
+  describe('parent values given after a subcommand', () => {
+    it('replaces an array default instead of appending to it', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('tags', { type: 'array', items: 'string', default: ['d'] })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--tags', 'a', '--tags', 'b']);
+      expect(handlerArgs).toEqual({ tags: ['a', 'b'], unmatched: [] });
+    });
+
+    it('replaces an object default instead of merging into it', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('obj', {
+          type: 'object',
+          properties: { a: { type: 'string' }, b: { type: 'string' } },
+          default: { a: 'da' },
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--obj.b', 'x']);
+      expect(handlerArgs).toEqual({ obj: { b: 'x' }, unmatched: [] });
+    });
+
+    it('fills a defaulted root positional before the subcommand positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      let rootSaw: unknown;
+      await cli('app')
+        .positional('target', { type: 'string', default: 'def' })
+        .init((_, args) => {
+          rootSaw = args.target;
+        })
+        .command('sub', {
+          builder: (cmd) => cmd.positional('p', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', 'a', 'b']);
+      expect(handlerArgs).toEqual({ target: 'a', p: 'b', unmatched: [] });
+      expect(rootSaw).toBe('a');
+    });
+
+    it('does not reuse a root positional for a command registered in an init hook', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('target', { type: 'string' })
+        .init((app) => {
+          app.command('dyn', {
+            builder: (cmd) => cmd.positional('p', { type: 'string' }),
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .forge(['t', 'dyn', 'q']);
+      expect(handlerArgs).toEqual({ target: 't', p: 'q', unmatched: [] });
+    });
+
+    it('names the group of an unknown short flag given before the subcommand', async () => {
+      const mock = mockConsoleLog();
+      try {
+        await cli('app')
+          .strict()
+          .option('v', { type: 'boolean' })
+          .command('sub', {
+            handler: () => {
+              // noop
+            },
+          })
+          .forge(['-vz', 'sub']);
+      } catch {
+        // Expected to throw
+      }
+      expect(mock.getOutput()).toContain('Unknown argument: -z (in -vz)');
+      mock.restore();
+    });
+  });
+
   describe('inherited options', () => {
     function parentCli() {
       return cli('app')

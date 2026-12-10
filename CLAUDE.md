@@ -408,9 +408,12 @@ for each command level (root → subcommand → nested subcommand…):
                    with accumulated args (alreadyParsed). Unrecognized
                    tokens go to `unmatched`. Parsing stops at the first
                    subcommand token; the tokens after it pass to that
-                   subcommand's level unparsed. Inherited flags among
-                   them are also read here, leniently, so this level's
-                   middleware and init hooks see them.
+                   subcommand's level unparsed. Inherited flags and
+                   still-empty inherited positionals among them are also
+                   read here, leniently, so this level's middleware and
+                   init hooks see them. That read starts from nothing,
+                   so defaults never absorb the tokens, and the
+                   subcommand's level replaces the positionals it fills.
   3. Merge       — new parsed values merge into the accumulated result
                    (existing values are never overwritten)
   4. Middleware   — runs for this command level (deduped by reference);

@@ -1646,38 +1646,131 @@ export class InternalCLI<
         return found;
       };
 
-      // Parses this level's tokens with `parser`, stopping at the first
-      // command. The unmatchedParser intercepts the command token before
-      // positional matching can greedily consume it, and takes every token
-      // after it. Those tokens go to the command's level unparsed, so the
-      // command, or a filtering command below it, reads them with its own
-      // options. Flags among them that the command inherits are also read
-      // here, leniently, so this level's middleware and init hooks see them.
-      const parseLevel = (parser: ArgvParser<any>) => {
-        let discovered: string | undefined;
-        let rest: string[] = [];
-        let parsed = discoveryParser(parser, (arg, tokens) => {
-          if (discovered || !commandFor(arg)) {
-            return false;
-          }
-          discovered = arg;
-          rest = tokens.splice(0);
-          return true;
-        }).parse(currentArgs, mergedArgs) as any;
-        if (discovered && rest.length > 0) {
-          const cmd = currentCmd.registeredCommands[discovered];
-          const inheritedFlags = Object.keys(parser.configuredOptions).filter(
-            (key) =>
-              cmd.inherits(key) && !parser.configuredOptions[key].positional
-          );
-          const after = discoveryParser(
-            parser.pick(inheritedFlags),
-            () => false,
-            true
-          ).parse(rest, parsed) as any;
-          parsed = { ...after, unmatched: parsed.unmatched };
+      // Whether two parsed values are equal.
+      const sameValue = (a: unknown, b: unknown) =>
+        JSON.stringify(a) === JSON.stringify(b);
+
+      // The positionals of `parser` that `tokens` fill, given `seed`.
+      // Defaults are dropped so a positional only counts when a token or
+      // the seed fills it.
+      const filledPositionals = (
+        parser: ArgvParser<any>,
+        tokens: string[],
+        seed: Record<string, unknown>
+      ) => {
+        const probe = discoveryParser(parser, () => false, true);
+        probe.configuredPositionals = probe.configuredPositionals.map(
+          (config) => ({ ...config, default: undefined })
+        );
+        for (const config of probe.configuredPositionals) {
+          (probe.configuredOptions as Record<string, unknown>)[config.key] =
+            config;
         }
-        return { parsed, discovered, rest };
+        const result = probe.parse(tokens, seed) as Record<string, unknown>;
+        return new Set(
+          probe.configuredPositionals
+            .map(({ key }) => key)
+            .filter((key) => result[key] !== undefined)
+        );
+      };
+
+      // Parses this level's tokens with `parser`, seeded with `seed`, and
+      // stops at the first command. The unmatchedParser intercepts the
+      // command token before positional matching can greedily consume it,
+      // and takes every token after it. Those tokens go to the command's
+      // level unparsed, so the command, or a filtering command below it,
+      // reads them with its own options.
+      //
+      // Inherited flags and still-empty inherited positionals among those
+      // tokens are also read here, leniently, so this level's middleware
+      // and init hooks see them. That read starts from nothing, and only
+      // the values its tokens set are kept, so a default, env or config
+      // value never absorbs them. Positionals it fills come back in
+      // `pending`, because the command's level reads them again.
+      const parseLevel = (
+        parser: ArgvParser<any>,
+        seed: Record<string, unknown>
+      ) => {
+        let discovered: string | undefined;
+        let before = currentArgs;
+        let rest: string[] = [];
+        const parseOwnTokens = () => {
+          discovered = undefined;
+          before = currentArgs;
+          rest = [];
+          return discoveryParser(parser, (arg, tokens) => {
+            if (discovered || !commandFor(arg)) {
+              return false;
+            }
+            discovered = arg;
+            before = currentArgs.slice(
+              0,
+              currentArgs.length - tokens.length - 1
+            );
+            rest = tokens.splice(0);
+            return true;
+          }).parse(currentArgs, seed) as any;
+        };
+        let parsed = parseOwnTokens();
+        const pending = new Set<string>();
+        if (!discovered) {
+          return { parsed, discovered, rest, pending };
+        }
+        const cmd = currentCmd.registeredCommands[discovered];
+        const filled = filledPositionals(parser, before, seed);
+        const keys = Object.keys(parser.configuredOptions).filter(
+          (key) =>
+            cmd.inherits(key) &&
+            !(parser.configuredOptions[key].positional && filled.has(key))
+        );
+        const afterParser = discoveryParser(
+          parser.pick(keys),
+          () => false,
+          true
+        );
+        const base = afterParser.parse([]) as Record<string, unknown>;
+        const after = afterParser.parse(rest) as Record<string, unknown>;
+        parsed = { ...parsed };
+        for (const [key, value] of Object.entries(after)) {
+          if (key === 'unmatched' || sameValue(value, base[key])) {
+            continue;
+          }
+          const earlier = parsed[key];
+          parsed[key] =
+            Array.isArray(value) &&
+            Array.isArray(earlier) &&
+            !sameValue(earlier, base[key])
+              ? [...earlier, ...value]
+              : value;
+        }
+        for (const key of keys) {
+          if (
+            parser.configuredOptions[key].positional &&
+            parsed[key] !== undefined
+          ) {
+            pending.add(key);
+          }
+        }
+        // Parsers share the short-flag group origins of their last parse,
+        // and the reads above replaced them. Parse this level's tokens
+        // again so later levels can still name the group a flag came from.
+        parseOwnTokens();
+        return { parsed, discovered, rest, pending };
+      };
+
+      // Values in `mergedArgs` for parent positionals that a level filled
+      // from a default or from tokens after its command. The next level
+      // reads them again, and its values replace these unless middleware
+      // has changed them.
+      let provisional = new Map<string, unknown>();
+
+      // Records `pending` keys from the latest parse as provisional.
+      const markProvisional = (pending: Set<string>) => {
+        provisional = new Map(
+          [...pending]
+            .filter((key) => key in mergedArgs)
+            .map((key) => [key, mergedArgs[key]])
+        );
       };
 
       while (true) {
@@ -1697,9 +1790,22 @@ export class InternalCLI<
                 )
               )
             : activeParser;
-        let { parsed, discovered, rest } = parseLevel(levelParser);
+        // Provisional values stay out of the seed, so this level fills
+        // those positionals from its own tokens.
+        const seed = Object.fromEntries(
+          Object.entries(mergedArgs).filter(([key]) => !provisional.has(key))
+        );
+        let { parsed, discovered, rest, pending } = parseLevel(
+          levelParser,
+          seed
+        );
 
         mergeNew(mergedArgs, parsed);
+        for (const [key, value] of provisional) {
+          if (mergedArgs[key] === value && parsed[key] !== undefined) {
+            mergedArgs[key] = parsed[key];
+          }
+        }
 
         // Run middleware for this command level before init hooks,
         // so init hooks can see middleware-transformed args.
@@ -1725,9 +1831,13 @@ export class InternalCLI<
           !discovered &&
           (parsed.unmatched as string[]).some((token) => !!commandFor(token))
         ) {
-          ({ parsed, discovered, rest } = parseLevel(activeParser));
+          ({ parsed, discovered, rest, pending } = parseLevel(
+            activeParser,
+            seed
+          ));
           mergeNew(mergedArgs, parsed);
         }
+        markProvisional(pending);
 
         let nextArgs: string[] = [...(parsed.unmatched ?? []), ...rest];
         let nextKey = discovered;
