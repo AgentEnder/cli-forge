@@ -202,6 +202,21 @@ export type ParserOptions<T extends ParsedArgs = ParsedArgs> = {
    * the argv is intentionally incomplete.
    */
   lenient?: boolean;
+
+  /**
+   * When set to false, and `validate` is false, the parse result holds only
+   * what the tokens and `alreadyParsed` set: no env vars, config values or
+   * defaults are filled in. Pass that result as `alreadyParsed` to a later
+   * parse to continue reading the same argv. Defaults to true.
+   */
+  normalize?: boolean;
+
+  /**
+   * When set to false, a parse leaves the short-flag group origins it shares
+   * with related parsers as they were, so a side read of part of the argv
+   * doesn't replace what the main read recorded. Defaults to true.
+   */
+  recordUnmatchedOrigins?: boolean;
 };
 
 export interface ReadonlyArgvParser<TArgs extends ParsedArgs> {
@@ -315,6 +330,8 @@ export class ArgvParser<
       stripDashed: true,
       validate: true,
       lenient: false,
+      normalize: true,
+      recordUnmatchedOrigins: true,
       ...options,
     } as Required<ParserOptions<TArgs>>;
     this.parserMap = {
@@ -758,7 +775,10 @@ export class ArgvParser<
     // Cleared up front, and refilled once the loop finishes, so a parse that
     // throws part way through leaves nothing stale behind. Mutated in place
     // because parsers cloned from this one share the array.
-    this.shortFlagGroupOrigins.length = 0;
+    const recordOrigins = this.options.recordUnmatchedOrigins !== false;
+    if (recordOrigins) {
+      this.shortFlagGroupOrigins.length = 0;
+    }
     const pushUnmatched = (value: string, origin?: UnmatchedOrigin) => {
       if (!origin) {
         const carried = carriedOrigins.findIndex((o) => o.value === value);
@@ -940,13 +960,17 @@ export class ArgvParser<
     }
 
     for (const origin of unmatchedOrigins) {
-      if (origin) {
+      if (origin && recordOrigins) {
         this.shortFlagGroupOrigins.push(origin);
       }
     }
 
     if (this.options.validate === false) {
-      return this.normalizeOptions(result) as TArgs;
+      return (
+        this.options.normalize === false
+          ? result
+          : this.normalizeOptions(result)
+      ) as TArgs;
     }
     return this.validateAndNormalizeResults(
       result,

@@ -1442,6 +1442,32 @@ describe('parser', () => {
   });
 });
 
+describe('normalize: false', () => {
+  const base = () =>
+    parser({ validate: false, normalize: false })
+      .option('name', { type: 'string', default: 'def' })
+      .option('tags', { type: 'array', items: 'string', default: ['d'] });
+
+  it('leaves out defaults the tokens do not set', () => {
+    expect(base().parse(['--tags', 'a'])).toEqual({
+      tags: ['a'],
+      unmatched: [],
+    });
+  });
+
+  it('continues an earlier parse when its result is passed back in', () => {
+    const first = base().parse(['--tags', 'a']);
+    const second = base()
+      .clone({ ...base().options, normalize: true })
+      .parse(['--tags', 'b'], first);
+    expect(second).toEqual({
+      name: 'def',
+      tags: ['a', 'b'],
+      unmatched: [],
+    });
+  });
+});
+
 describe('pick and omit', () => {
   const base = () =>
     parser()
