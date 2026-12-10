@@ -406,15 +406,21 @@ for each command level (root → subcommand → nested subcommand…):
   1. Builder     — runs lazily when the command is first discovered
   2. Parse       — non-strict, no validation (validate: false), seeded
                    with accumulated args (alreadyParsed). Unrecognized
-                   tokens go to `unmatched`.
+                   tokens go to `unmatched`. Parsing stops at the first
+                   subcommand token; the tokens after it pass to that
+                   subcommand's level unparsed. Inherited flags among
+                   them are also read here, leniently, so this level's
+                   middleware and init hooks see them.
   3. Merge       — new parsed values merge into the accumulated result
                    (existing values are never overwritten)
   4. Middleware   — runs for this command level (deduped by reference);
                    transforms accumulated args in-place
   5. Init hooks  — run with the CLI instance + accumulated args; may
                    register new options, commands, or middleware
-  6. Command lookup — scan `unmatched` for the next subcommand name;
-                   if found, run its builder and repeat from step 2
+  6. Command lookup — take the subcommand found in step 2, or one an
+                   init hook registered (the level is parsed again to
+                   find it); narrow the parser if it sets `inherits` or
+                   `excludes`, run its builder and repeat from step 2
 ```
 
 The loop terminates when no more subcommands are found in `unmatched`.
@@ -441,7 +447,9 @@ The loop terminates when no more subcommands are found in `unmatched`.
 
 **Key invariants:**
 - Builders are lazy — only run when their command is discovered
-- All command levels share a single parser instance (options accumulate)
+- Command levels share one parser instance (options accumulate), except
+  that a command setting `inherits` or `excludes` gets a `pick()`ed copy,
+  so its parent's parser never loses options
 - `alreadyParsed` seeds the result so positionals aren't re-consumed
   and required options from earlier levels aren't flagged as missing
 - Each middleware function runs exactly once across the entire lifecycle
