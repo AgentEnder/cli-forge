@@ -2821,6 +2821,58 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ obj: { b: 'x' }, unmatched: [] });
     });
 
+    it('keeps a value after the subcommand that equals the default', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('name', { type: 'string', default: 'def' })
+        .option('flag', { type: 'boolean', default: false })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--name', 'x', '--flag', 'sub', '--name', 'def', '--no-flag']);
+      expect(handlerArgs).toEqual({
+        name: 'def',
+        flag: false,
+        unmatched: [],
+      });
+    });
+
+    it('joins array values given before and after the subcommand', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('tags', { type: 'array', items: 'string', default: ['d'] })
+        .option('other', { type: 'string' })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--tags', 'x', '--other', '1', 'sub', '--tags', 'd']);
+      expect(handlerArgs).toEqual({
+        tags: ['x', 'd'],
+        other: '1',
+        unmatched: [],
+      });
+    });
+
+    it('keeps a middleware change to a root positional', async () => {
+      const results: unknown[] = [];
+      const app = () =>
+        cli('app')
+          .positional('target', { type: 'string', default: 'pd' })
+          .middleware((args) => ({ ...args, target: `MW-${args.target}` }))
+          .command('sub', {
+            handler: (args) => {
+              results.push(args.target);
+            },
+          });
+      await app().forge(['sub']);
+      await app().forge(['sub', 'foo']);
+      expect(results).toEqual(['MW-pd', 'MW-foo']);
+    });
+
     it('fills a defaulted root positional before the subcommand positional', async () => {
       let handlerArgs: Record<string, unknown> = {};
       let rootSaw: unknown;

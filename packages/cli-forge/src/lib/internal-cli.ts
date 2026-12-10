@@ -1625,7 +1625,9 @@ export class InternalCLI<
       const discoveryParser = (
         parser: ArgvParser<any>,
         unmatchedParser: ParserOptions<any>['unmatchedParser'] = () => false,
-        lenient = isCompletionRequest
+        lenient = isCompletionRequest,
+        normalize = true,
+        recordUnmatchedOrigins = true
       ) =>
         parser.clone({
           ...parser.options,
@@ -1633,7 +1635,14 @@ export class InternalCLI<
           strict: false,
           validate: false,
           lenient,
+          normalize,
+          recordUnmatchedOrigins,
         });
+
+      // A clone of `parser` for a side read that must not replace the
+      // short-flag group origins this level's own read recorded.
+      const sideParser = (parser: ArgvParser<any>, lenient: boolean) =>
+        discoveryParser(parser, () => false, lenient, true, false);
 
       // Whether `currentArgs` names a command registered on `currentCmd`.
       const namesCommand = () => {
@@ -1646,34 +1655,6 @@ export class InternalCLI<
         return found;
       };
 
-      // Whether two parsed values are equal.
-      const sameValue = (a: unknown, b: unknown) =>
-        JSON.stringify(a) === JSON.stringify(b);
-
-      // The positionals of `parser` that `tokens` fill, given `seed`.
-      // Defaults are dropped so a positional only counts when a token or
-      // the seed fills it.
-      const filledPositionals = (
-        parser: ArgvParser<any>,
-        tokens: string[],
-        seed: Record<string, unknown>
-      ) => {
-        const probe = discoveryParser(parser, () => false, true);
-        probe.configuredPositionals = probe.configuredPositionals.map(
-          (config) => ({ ...config, default: undefined })
-        );
-        for (const config of probe.configuredPositionals) {
-          (probe.configuredOptions as Record<string, unknown>)[config.key] =
-            config;
-        }
-        const result = probe.parse(tokens, seed) as Record<string, unknown>;
-        return new Set(
-          probe.configuredPositionals
-            .map(({ key }) => key)
-            .filter((key) => result[key] !== undefined)
-        );
-      };
-
       // Parses this level's tokens with `parser`, seeded with `seed`, and
       // stops at the first command. The unmatchedParser intercepts the
       // command token before positional matching can greedily consume it,
@@ -1681,97 +1662,68 @@ export class InternalCLI<
       // level unparsed, so the command, or a filtering command below it,
       // reads them with its own options.
       //
-      // Inherited flags and still-empty inherited positionals among those
-      // tokens are also read here, leniently, so this level's middleware
-      // and init hooks see them. That read starts from nothing, and only
-      // the values its tokens set are kept, so a default, env or config
-      // value never absorbs them. Positionals it fills come back in
-      // `pending`, because the command's level reads them again.
+      // The tokens after the command are also read here with the options
+      // the command inherits, so this level's middleware and init hooks see
+      // them. The first read leaves out env, config and default values, and
+      // the second continues from it, so the two give the result a single
+      // parse of the whole argv would. Parent positionals the second read
+      // fills come back in `pending`, because the command's level reads
+      // their tokens again.
       const parseLevel = (
         parser: ArgvParser<any>,
         seed: Record<string, unknown>
       ) => {
         let discovered: string | undefined;
-        let before = currentArgs;
         let rest: string[] = [];
-        const parseOwnTokens = () => {
-          discovered = undefined;
-          before = currentArgs;
-          rest = [];
-          return discoveryParser(parser, (arg, tokens) => {
+        const own = discoveryParser(
+          parser,
+          (arg, tokens) => {
             if (discovered || !commandFor(arg)) {
               return false;
             }
             discovered = arg;
-            before = currentArgs.slice(
-              0,
-              currentArgs.length - tokens.length - 1
-            );
             rest = tokens.splice(0);
             return true;
-          }).parse(currentArgs, seed) as any;
+          },
+          isCompletionRequest,
+          false
+        ).parse(currentArgs, seed) as Record<string, any>;
+        const parsed: Record<string, any> = {
+          ...sideParser(parser, isCompletionRequest).parse([], own),
+          unmatched: own.unmatched,
         };
-        let parsed = parseOwnTokens();
         const pending = new Set<string>();
         if (!discovered) {
           return { parsed, discovered, rest, pending };
         }
         const cmd = currentCmd.registeredCommands[discovered];
-        const filled = filledPositionals(parser, before, seed);
-        const keys = Object.keys(parser.configuredOptions).filter(
-          (key) =>
-            cmd.inherits(key) &&
-            !(parser.configuredOptions[key].positional && filled.has(key))
+        const inherited = Object.keys(parser.configuredOptions).filter((key) =>
+          cmd.inherits(key)
         );
-        const afterParser = discoveryParser(
-          parser.pick(keys),
-          () => false,
-          true
-        );
-        const base = afterParser.parse([]) as Record<string, unknown>;
-        const after = afterParser.parse(rest) as Record<string, unknown>;
-        parsed = { ...parsed };
-        for (const [key, value] of Object.entries(after)) {
-          if (key === 'unmatched' || sameValue(value, base[key])) {
-            continue;
+        const continued = sideParser(parser.pick(inherited), true).parse(
+          rest,
+          own
+        ) as Record<string, any>;
+        for (const key of [...inherited, '--']) {
+          if (key in continued) {
+            parsed[key] = continued[key];
           }
-          const earlier = parsed[key];
-          parsed[key] =
-            Array.isArray(value) &&
-            Array.isArray(earlier) &&
-            !sameValue(earlier, base[key])
-              ? [...earlier, ...value]
-              : value;
-        }
-        for (const key of keys) {
           if (
-            parser.configuredOptions[key].positional &&
+            parser.configuredOptions[key]?.positional &&
+            own[key] === undefined &&
             parsed[key] !== undefined
           ) {
             pending.add(key);
           }
         }
-        // Parsers share the short-flag group origins of their last parse,
-        // and the reads above replaced them. Parse this level's tokens
-        // again so later levels can still name the group a flag came from.
-        parseOwnTokens();
         return { parsed, discovered, rest, pending };
       };
 
       // Values in `mergedArgs` for parent positionals that a level filled
-      // from a default or from tokens after its command. The next level
-      // reads them again, and its values replace these unless middleware
-      // has changed them.
+      // from a default or from tokens after its command, as the level
+      // parsed them. The next level reads those tokens again, and its values
+      // replace these unless middleware has changed them.
       let provisional = new Map<string, unknown>();
-
-      // Records `pending` keys from the latest parse as provisional.
-      const markProvisional = (pending: Set<string>) => {
-        provisional = new Map(
-          [...pending]
-            .filter((key) => key in mergedArgs)
-            .map((key) => [key, mergedArgs[key]])
-        );
-      };
 
       while (true) {
         // Non-strict parse to get current arg values for init hooks.
@@ -1806,6 +1758,7 @@ export class InternalCLI<
             mergedArgs[key] = parsed[key];
           }
         }
+        const beforeMiddleware = { ...mergedArgs };
 
         // Run middleware for this command level before init hooks,
         // so init hooks can see middleware-transformed args.
@@ -1837,7 +1790,14 @@ export class InternalCLI<
           ));
           mergeNew(mergedArgs, parsed);
         }
-        markProvisional(pending);
+        provisional = new Map(
+          [...pending]
+            .filter((key) => key in mergedArgs)
+            .map((key) => [
+              key,
+              key in beforeMiddleware ? beforeMiddleware[key] : mergedArgs[key],
+            ])
+        );
 
         let nextArgs: string[] = [...(parsed.unmatched ?? []), ...rest];
         let nextKey = discovered;

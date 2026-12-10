@@ -411,9 +411,12 @@ for each command level (root → subcommand → nested subcommand…):
                    subcommand's level unparsed. Inherited flags and
                    still-empty inherited positionals among them are also
                    read here, leniently, so this level's middleware and
-                   init hooks see them. That read starts from nothing,
-                   so defaults never absorb the tokens, and the
-                   subcommand's level replaces the positionals it fills.
+                   init hooks see them. The first read skips env, config
+                   and defaults (`normalize: false`) and the second
+                   continues from it, so together they match one parse
+                   of the whole argv. The subcommand's level replaces
+                   the positionals it fills, unless middleware changed
+                   them.
   3. Merge       — new parsed values merge into the accumulated result
                    (existing values are never overwritten)
   4. Middleware   — runs for this command level (deduped by reference);
