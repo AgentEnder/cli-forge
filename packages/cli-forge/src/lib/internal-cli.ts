@@ -19,7 +19,7 @@ import { readOptionGroupsForCLI } from './cli-option-groups';
 import { contextStorage, ForgeContextData } from './async-context';
 import { getCommandContext } from './context';
 import type { CommandContext, ProvidersFromChain } from './context';
-import { formatHelp } from './format-help';
+import { formatHelp, renderOptionHelpText } from './format-help';
 // Lazy-imported to avoid pulling Node-only modules (readline, child_process)
 // into the module graph when bundled for the browser.
 type InteractiveShellModule = typeof import('./interactive-shell.js');
@@ -32,12 +32,18 @@ async function getInteractiveShellModule(): Promise<InteractiveShellModule> {
 }
 import {
   AnyCLI,
+  CatchHandler,
   CLI,
   CLICommandOptions,
   CLIHandlerContext,
   Command,
   ErrorHandler,
+  HelpCallback,
+  HelpContext,
+  OptionInfo,
   SDKCommand,
+  VersionCallback,
+  VersionContext,
 } from './public-api';
 import type {
   CompletionCallback,
@@ -160,6 +166,24 @@ export class InternalCLI<
   private _configuration?: CLICommandOptions<any, any>;
 
   private _versionOverride?: string;
+
+  /**
+   * `false` disables `--version`, `true` re-enables it, `undefined` inherits
+   * from the nearest ancestor.
+   */
+  private _versionEnabled?: boolean;
+
+  private _versionCallback?: VersionCallback<TArgs>;
+
+  /**
+   * `false` disables `--help`, `true` re-enables it, `undefined` inherits
+   * from the nearest ancestor.
+   */
+  private _helpEnabled?: boolean;
+
+  private _helpCallback?: HelpCallback<TArgs>;
+
+  private _catchHandler?: CatchHandler<TArgs>;
 
   private registeredErrorHandlers: Array<ErrorHandler> = [
     (e: unknown, actions) => {
@@ -337,6 +361,19 @@ export class InternalCLI<
     return this;
   }
 
+  /**
+   * Resolves the target command at the end of the command chain.
+   * Returns `this` if the command chain is empty.
+   */
+  private resolveTargetCommand(): InternalCLI<any, any, any, any> {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    let cmd: InternalCLI<any, any, any, any> = this;
+    for (const key of this.commandChain) {
+      cmd = cmd.registeredCommands[key];
+    }
+    return cmd;
+  }
+
   command<
     TCommand extends Command<TArgs, any, any, any>
   >(
@@ -433,6 +470,7 @@ export class InternalCLI<
       const cmd = keyOrCommand as AnyInternalCLI;
       if (cmd.name === '$0') {
         this.withRootCommandConfiguration(cmd.configuration as any);
+        this.adoptBuiltinCustomization(cmd);
         // Copy any commands registered on the $0 instance (e.g. subcommands
         // added via `.commands()` after the $0 CLI was created).
         for (const [key, subcmd] of Object.entries(cmd.registeredCommands)) {
@@ -455,6 +493,36 @@ export class InternalCLI<
       this.command<TCommandArgs>(name, configuration);
     }
     return this as any;
+  }
+
+  /**
+   * Applies the help, version and catch settings of a prebuilt `$0` command
+   * to this command. Settings the `$0` command never set are left alone.
+   */
+  private adoptBuiltinCustomization(from: AnyInternalCLI) {
+    if (from._helpEnabled === false) {
+      this.help(false);
+    } else if (from._helpEnabled === true) {
+      this.help(from._helpCallback);
+    }
+
+    if (from._versionEnabled === false) {
+      this.version(false);
+    } else if (from._versionEnabled === true) {
+      if (from._versionOverride !== undefined) {
+        this.version(from._versionOverride);
+      }
+      if (from._versionCallback) {
+        this.version(from._versionCallback);
+      }
+      if (from._versionOverride === undefined && !from._versionCallback) {
+        this.version();
+      }
+    }
+
+    if (from._catchHandler) {
+      this.catch(from._catchHandler);
+    }
   }
 
   commands(...a0: Command[] | Command[][]): any {
@@ -592,24 +660,138 @@ export class InternalCLI<
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   }
 
-  version(version?: string): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
-    this._versionOverride = version;
+  version(
+    overrideOrCallbackOrEnabled?: string | false | VersionCallback<TArgs>
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
+    if (overrideOrCallbackOrEnabled === false) {
+      this._versionEnabled = false;
+      this._versionCallback = undefined;
+      this._versionOverride = undefined;
+    } else if (typeof overrideOrCallbackOrEnabled === 'function') {
+      this._versionEnabled = true;
+      this._versionCallback = overrideOrCallbackOrEnabled;
+    } else {
+      this._versionEnabled = true;
+      this._versionOverride = overrideOrCallbackOrEnabled;
+    }
+    return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+  }
+
+  help(
+    callbackOrEnabled?: false | HelpCallback<TArgs>
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
+    if (callbackOrEnabled === false) {
+      this._helpEnabled = false;
+      this._helpCallback = undefined;
+    } else {
+      this._helpEnabled = true;
+      this._helpCallback = callbackOrEnabled;
+    }
+    return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+  }
+
+  catch(
+    handler: CatchHandler<TArgs>
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
+    this._catchHandler = handler;
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   }
 
   /**
+   * Builds the array of {@link OptionInfo} for visible options, each with
+   * a `renderHelpText()` that respects per-option `formatHelpText` overrides.
+   */
+  private buildOptionInfos(): OptionInfo[] {
+    const hiddenKeys = this.getDisabledBuiltinKeys();
+    const opts = Object.values(this.parser.configuredOptions).filter(
+      (c) =>
+        !c.positional && !c.hidden && !(hiddenKeys && hiddenKeys.has(c.key))
+    );
+    return opts.map((opt) => ({
+      key: opt.key,
+      config: opt,
+      renderHelpText: () =>
+        renderOptionHelpText(opt, this.parser.getDisplayKey(opt.key)),
+    }));
+  }
+
+  /**
    * Gets help text for the current command as a string.
+   * If a custom help callback is set on this command or an ancestor, it is used.
+   * @param args Optional parsed args to pass to a custom help callback.
    * @returns Help text for the current command.
    */
-  formatHelp() {
-    return formatHelp(this);
+  formatHelp(args?: Partial<TArgs>) {
+    const hiddenKeys = this.getDisabledBuiltinKeys();
+    const helpCallback = this.resolveHelpCallback();
+    if (helpCallback) {
+      const resolvedCmd = this.resolveTargetCommand();
+      const context: HelpContext<TArgs> = {
+        cli: resolvedCmd as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        args: args ?? ({} as Partial<TArgs>),
+        renderDefaultHelp: () =>
+          formatHelp(this as AnyInternalCLI, hiddenKeys),
+        options: this.buildOptionInfos(),
+      };
+      return helpCallback(context);
+    }
+    return formatHelp(this, hiddenKeys);
+  }
+
+  /**
+   * Returns built-in option keys disabled on the resolved command,
+   * so they can be filtered from help output.
+   */
+  private getDisabledBuiltinKeys(): Set<string> | undefined {
+    const cmd = this.resolveTargetCommand();
+    const keys = new Set<string>();
+    if (!cmd.isHelpEnabled()) keys.add('help');
+    if (!cmd.isVersionEnabled()) keys.add('version');
+    return keys.size > 0 ? keys : undefined;
+  }
+
+  /**
+   * Whether `--help` is active for this command. Inherits the nearest
+   * ancestor's `.help(false)` unless this command re-enables it.
+   */
+  private isHelpEnabled(): boolean {
+    return this.findInAncestors((cmd) => cmd._helpEnabled) ?? true;
+  }
+
+  /**
+   * Whether `--version` is active for this command. Inherits the nearest
+   * ancestor's `.version(false)` unless this command re-enables it.
+   */
+  private isVersionEnabled(): boolean {
+    return this.findInAncestors((cmd) => cmd._versionEnabled) ?? true;
+  }
+
+  /**
+   * Finds the `.catch()` handler for the resolved command, falling back to
+   * the nearest ancestor that registered one.
+   */
+  private resolveCatchHandler(): CatchHandler<TArgs> | undefined {
+    return this.resolveTargetCommand().findInAncestors(
+      (cmd) => cmd._catchHandler
+    );
+  }
+
+  /**
+   * Walks the resolved command chain and then parent chain to find a custom
+   * help callback. Returns undefined if none is found.
+   */
+  private resolveHelpCallback(): HelpCallback<TArgs> | undefined {
+    return this.resolveTargetCommand().findInAncestors(
+      (cmd) => cmd._helpCallback
+    );
   }
 
   /**
    * Prints help text for the current command to the console.
+   * @param args Optional parsed args to pass to a custom help callback.
    */
-  printHelp() {
-    console.log(this.formatHelp());
+  printHelp(args?: Partial<TArgs>) {
+    console.log(this.formatHelp(args));
   }
 
   middleware<TArgs2>(
@@ -707,9 +889,10 @@ export class InternalCLI<
    * @param args The arguments to pass to the command.
    */
   async runCommand<T extends ParsedArgs>(
-    args: T,
+    args: T & { help?: boolean; version?: boolean },
     originalArgV: string[],
-    executedMiddleware?: Set<(args: any) => void>
+    executedMiddleware?: Set<(args: any) => void>,
+    validationFailedError?: ValidationFailedError<any>
   ): Promise<T> {
     const middlewares = new Set<(args: any) => void>(this.registeredMiddleware);
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -720,6 +903,28 @@ export class InternalCLI<
         middlewares.add(mw);
       }
     }
+
+    // Pre-handler: --version and --help.
+    // These run with the resolved command so per-command disabling and
+    // custom callbacks are naturally in scope.  They take priority over
+    // validation errors so that `my-app --required-opt --help` still works.
+    // Version runs on the resolved `cmd`. Help runs on `this` (root) so the
+    // full command chain is available for rendering.
+    if (args.version && cmd.isVersionEnabled()) {
+      cmd.versionHandler(args as any);
+      return args;
+    }
+    if (args.help && cmd.isHelpEnabled()) {
+      this.printHelp(args as any);
+      return args;
+    }
+
+    // If help/version didn't fire but we captured a validation error
+    // during the final parse, throw it now.
+    if (validationFailedError) {
+      throw validationFailedError;
+    }
+
     try {
       if (cmd.requiresCommand) {
         throw new Error(
@@ -790,6 +995,11 @@ export class InternalCLI<
         }
       }
     } catch (e) {
+      // A `.catch()` handler owns error output, so let `withErrorHandlers`
+      // route the error to it.
+      if (this.resolveCatchHandler()) {
+        throw e;
+      }
       if (typeof process !== 'undefined') process.exitCode = 1;
       console.error(e);
       this.printHelp();
@@ -937,7 +1147,7 @@ export class InternalCLI<
       }
 
       // Build context data for ALS — collect providers from root down to cmd.
-      // Use targetCmd (not the clone) because clone() does not copy _parent.
+      // Walk from targetCmd so the chain holds the registered commands.
       const providerChain: AnyInternalCLI[] = [];
       let providerWalk: AnyInternalCLI | undefined = targetCmd;
       while (providerWalk) {
@@ -1040,29 +1250,90 @@ export class InternalCLI<
     return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
   }
 
-  private versionHandler() {
-    if (this._versionOverride) {
-      console.log(this._versionOverride);
-      return;
+  /**
+   * Walks from this command up the parent chain and returns the first
+   * value `pick` yields.
+   */
+  private findInAncestors<T>(
+    pick: (cmd: InternalCLI<any, any, any, any>) => T | undefined
+  ): T | undefined {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    let current: InternalCLI<any, any, any, any> | undefined = this;
+    while (current) {
+      const value = pick(current);
+      if (value !== undefined) {
+        return value;
+      }
+      current = current._parent;
+    }
+    return undefined;
+  }
+
+  private defaultVersionString(): string {
+    const override = this.findInAncestors((cmd) => cmd._versionOverride);
+    if (override) {
+      return override;
     }
     let mainFile = typeof require !== 'undefined' ? require?.main?.filename : undefined;
     mainFile ??= getCallingFile();
     if (!mainFile) {
-      console.log('unknown');
-      return;
+      return 'unknown';
     }
     try {
       const packageJson = getParentPackageJson(mainFile);
-      console.log(packageJson.version ?? 'unknown');
+      return packageJson.version ?? 'unknown';
     } catch {
-      console.log('unknown');
+      return 'unknown';
     }
   }
 
-  private async withErrorHandlers<T>(cb: () => T): Promise<Awaited<T>> {
+  /**
+   * Prints the version for this command. The callback and string override
+   * come from this command or its nearest ancestor that sets them.
+   */
+  private versionHandler(args?: Partial<TArgs>) {
+    const callback = this.findInAncestors((cmd) => cmd._versionCallback);
+    if (callback) {
+      const context: VersionContext<TArgs> = {
+        cli: this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        args: args ?? ({} as Partial<TArgs>),
+        renderDefaultVersion: () => this.defaultVersionString(),
+      };
+      console.log(callback(context));
+      return;
+    }
+    console.log(this.defaultVersionString());
+  }
+
+  /**
+   * Runs `cb` and routes any error to the `.catch()` handler or the default
+   * handler chain.
+   *
+   * @param getSuppressedResult Returns the value to resolve with when a
+   * `.catch()` handler suppresses the error.
+   */
+  private async withErrorHandlers<T>(
+    getSuppressedResult: () => Awaited<T>,
+    cb: () => T
+  ): Promise<Awaited<T>> {
     try {
       return await cb();
     } catch (e) {
+      // A .catch() handler replaces the default chain. If it returns
+      // normally the error is suppressed; if it throws, the error propagates.
+      const catchHandler = this.resolveCatchHandler();
+      if (catchHandler) {
+        await catchHandler(e, {
+          cli: this.resolveTargetCommand() as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+          exit: (c) => {
+            if (typeof process !== 'undefined') process.exit(c);
+          },
+          renderDefaultHelp: () =>
+            formatHelp(this as AnyInternalCLI, this.getDisabledBuiltinKeys()),
+        });
+        return getSuppressedResult();
+      }
+
       for (const handler of this.registeredErrorHandlers) {
         try {
           handler(e, {
@@ -1162,8 +1433,15 @@ export class InternalCLI<
    * @param args argv. Defaults to process.argv.slice(2)
    * @returns Promise that resolves when the handler completes.
    */
-  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) =>
-    this.withErrorHandlers(async () => {
+  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) => {
+    // Accumulates parsed values across command levels.
+    const mergedArgs: any = {};
+
+    // The most complete args parsed so far. Returned when a `.catch()`
+    // handler suppresses an error.
+    let latestArgs: any = mergedArgs;
+    const getLatestArgs = () => latestArgs as TArgs;
+    return this.withErrorHandlers(getLatestArgs, async () => {
       let argv: TArgs & { help?: boolean; version?: boolean };
       let validationFailedError: ValidationFailedError<TArgs> | undefined;
 
@@ -1204,7 +1482,6 @@ export class InternalCLI<
       let currentArgs = [...args];
       // eslint-disable-next-line @typescript-eslint/no-this-alias
       let currentCmd: AnyInternalCLI = this;
-      const mergedArgs: any = {};
       const executedMiddleware = new Set<(args: any) => void>();
 
        
@@ -1394,18 +1671,7 @@ export class InternalCLI<
           throw e;
         }
       }
-
-      if (argv.version) {
-        this.versionHandler();
-        return argv;
-      }
-
-      if (argv.help) {
-        this.printHelp();
-        return argv;
-      } else if (validationFailedError) {
-        throw validationFailedError;
-      }
+      latestArgs = argv;
 
       // Collect all providers from the command chain (root → subcommands)
       const allProviders = this.collectProviders();
@@ -1433,10 +1699,16 @@ export class InternalCLI<
 
       const finalArgV = await contextStorage.run(contextData, async () => {
         contextData.handlerPhase = true;
-        return this.runCommand(argv, args, executedMiddleware);
+        return this.runCommand(
+          argv,
+          args,
+          executedMiddleware,
+          validationFailedError
+        );
       });
       return finalArgV as TArgs;
     });
+  };
 
   getParser() {
     return this.parser.asReadonly();
@@ -1510,6 +1782,16 @@ export class InternalCLI<
     clone.completionCallback = this.completionCallback;
     clone.completionConfigs = new Map(this.completionConfigs);
     clone._completionEnabled = this._completionEnabled;
+    clone._helpEnabled = this._helpEnabled;
+    clone._helpCallback = this._helpCallback;
+    clone._versionEnabled = this._versionEnabled;
+    clone._versionCallback = this._versionCallback;
+    clone._versionOverride = this._versionOverride;
+    clone._catchHandler = this._catchHandler;
+
+    // Keep the parent so inherited help, version and catch settings still
+    // resolve. Child clones are re-parented to `clone` by `command()` above.
+    clone._parent = this._parent;
     return clone;
   }
 }

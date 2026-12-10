@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { ValidationFailedError } from '@cli-forge/parser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InternalCLI } from './internal-cli';
 import { cli } from './public-api';
 import type { PromptProvider } from './prompt-types';
@@ -2048,6 +2049,744 @@ describe('cliForge', () => {
       expect(handlerArgs.name).toBe('prompted-name');
       expect(handlerArgs.port).toBe(42);
       expect(handlerArgs.verbose).toBe(false); // default, not prompted
+    });
+  });
+
+  describe('help customization', () => {
+    it('should support disabling --help', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .help(false)
+        .command('$0', {
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['--help']);
+      // When --help is disabled, the handler should run and --help should not produce help text
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should support custom help callback with object context', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('foo', { type: 'string' })
+        .help(({ renderDefaultHelp }) => {
+          return `CUSTOM HELP\n${renderDefaultHelp()}`;
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('CUSTOM HELP');
+      expect(output).toContain('Usage: test');
+    });
+
+    it('should pass parsed args to help callback', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('verbose', { type: 'boolean', alias: ['v'] })
+        .help(({ args, renderDefaultHelp }) => {
+          if (args.verbose) {
+            return `VERBOSE MODE\n${renderDefaultHelp()}`;
+          }
+          return renderDefaultHelp();
+        })
+        .forge(['--verbose', '--help']);
+      const output = getOutput();
+      expect(output).toContain('VERBOSE MODE');
+    });
+
+    it('should inherit help callback from parent command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(({ renderDefaultHelp }) => {
+          return `INHERITED HELP\n${renderDefaultHelp()}`;
+        })
+        .command('sub', {
+          builder: (argv) => argv.option('bar', { type: 'string' }),
+          handler: () => {
+            // No side effect needed.
+          },
+        })
+        .forge(['sub', '--help']);
+      const output = getOutput();
+      expect(output).toContain('INHERITED HELP');
+    });
+
+    it('should allow subcommand to override parent help callback', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(() => 'PARENT HELP')
+        .command('sub', {
+          builder: (argv) =>
+            argv
+              .help(() => 'CHILD HELP')
+              .option('bar', { type: 'string' }),
+          handler: () => {
+            // No side effect needed.
+          },
+        })
+        .forge(['sub', '--help']);
+      expect(getOutput()).toBe('CHILD HELP');
+    });
+
+    it('should hide --help from help text when disabled', async () => {
+      const app = cli('test')
+        .help(false)
+        .option('foo', { type: 'string' });
+      const helpText = (app as any).formatHelp();
+      expect(helpText).not.toContain('--help');
+      expect(helpText).toContain('--version');
+      expect(helpText).toContain('--foo');
+    });
+
+    it('should re-enable --help after .help(false) when callback is provided', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(false)
+        .help(({ renderDefaultHelp }) => `RE-ENABLED\n${renderDefaultHelp()}`)
+        .forge(['--help']);
+      expect(getOutput()).toContain('RE-ENABLED');
+      expect(getOutput()).toContain('--help');
+    });
+
+    it('should disable help on a subcommand while keeping it on root', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .command('secret', {
+          builder: (argv) =>
+            argv
+              .help(false)
+              .option('key', { type: 'string' }),
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['secret', '--help']);
+      // Help is disabled on the subcommand, so handler runs instead
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should inherit .help(false) from the root in subcommands', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .help(false)
+        .command('sub', {
+          builder: (argv) => argv.option('key', { type: 'string' }),
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['sub', '--help']);
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should hide --help from subcommand help text when the root disables it', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(false)
+        .command('sub', {
+          builder: (argv) => argv.option('key', { type: 'string' }),
+          handler: (args, { command }) => {
+            command.printHelp();
+          },
+        })
+        .forge(['sub']);
+      const output = getOutput();
+      expect(output).toContain('--key');
+      expect(output).not.toContain('--help');
+    });
+
+    it('should let a subcommand re-enable help disabled by the root', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .help(false)
+        .command('sub', {
+          builder: (argv) => argv.help().option('key', { type: 'string' }),
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['sub', '--help']);
+      expect(handlerRan).toBe(false);
+      expect(getOutput()).toContain('--key');
+    });
+
+    it('should hide disabled builtins from grouped option blocks', async () => {
+      const { getOutput } = mockConsoleLog();
+      const app = cli('test')
+        .option('verbose', { type: 'boolean' })
+        .group('Global', ['help', 'version', 'verbose'])
+        .version(false);
+      app.printHelp();
+      expect(getOutput()).toContain('--help');
+      expect(getOutput()).toContain('--verbose');
+      expect(getOutput()).not.toContain('--version');
+    });
+  });
+
+  describe('version customization', () => {
+    it('should support disabling --version', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .version(false)
+        .command('$0', {
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['--version']);
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should inherit .version(false) from the root in subcommands', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .version(false)
+        .command('sub', {
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['sub', '--version']);
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should let a subcommand re-enable version disabled by the root', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .version(false)
+        .command('sub', {
+          builder: (argv) => argv.version('2.0.0'),
+          handler: () => {
+            handlerRan = true;
+          },
+        })
+        .forge(['sub', '--version']);
+      expect(handlerRan).toBe(false);
+      expect(getOutput()).toBe('2.0.0');
+    });
+
+    it('should support custom version callback with object context', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version(({ renderDefaultVersion }) => {
+          return `custom-app v${renderDefaultVersion()}`;
+        })
+        .forge(['--version']);
+      const output = getOutput();
+      expect(output).toContain('custom-app v');
+    });
+
+    it('should still support version string override', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test').version('1.2.3').forge(['--version']);
+      expect(getOutput()).toBe('1.2.3');
+    });
+
+    it('should use a subcommand version string override', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version('1.0.0')
+        .command('plugin', {
+          builder: (argv) => argv.version('2.0.0'),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('2.0.0');
+    });
+
+    it('should use a subcommand version callback with the resolved cli', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version('1.0.0')
+        .command('plugin', {
+          builder: (argv) =>
+            argv.version(
+              ({ cli, renderDefaultVersion }) =>
+                `${cli.name} ${renderDefaultVersion()}`
+            ),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('plugin 1.0.0');
+    });
+
+    it('should inherit the parent version callback in subcommands', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version(() => 'root-version')
+        .command('plugin', {
+          builder: (argv) => argv,
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['plugin', '--version']);
+      expect(getOutput()).toBe('root-version');
+    });
+  });
+
+  describe('customization on prebuilt and cloned commands', () => {
+    it('should keep a help callback set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          }).help(() => 'CUSTOM $0 HELP')
+        )
+        .forge(['--help']);
+      expect(getOutput()).toBe('CUSTOM $0 HELP');
+    });
+
+    it('should keep .help(false) set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      let handlerRan = false;
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              handlerRan = true;
+            },
+          }).help(false)
+        )
+        .forge(['--help']);
+      expect(handlerRan).toBe(true);
+      expect(getOutput()).toBe('');
+    });
+
+    it('should keep version settings set on a prebuilt $0 command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+            .version('9.9.9')
+            .version(({ renderDefaultVersion }) => `v${renderDefaultVersion()}`)
+        )
+        .forge(['--version']);
+      expect(getOutput()).toBe('v9.9.9');
+    });
+
+    it('should keep a catch handler set on a prebuilt $0 command', async () => {
+      let caught: unknown;
+      await cli('test')
+        .command(
+          cli('$0', {
+            handler: () => {
+              throw new Error('boom');
+            },
+          }).catch((error) => {
+            caught = error;
+          })
+        )
+        .forge([]);
+      expect((caught as Error).message).toBe('boom');
+    });
+
+    it('should not clear root settings when a prebuilt $0 command sets none', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .help(() => 'ROOT HELP')
+        .command(
+          cli('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+        )
+        .forge(['--help']);
+      expect(getOutput()).toBe('ROOT HELP');
+    });
+
+    it('should keep inherited help settings on a cloned child (interactive shell help)', () => {
+      const child = cli('sub', {
+        handler: () => {
+          // unused
+        },
+      });
+      cli('test')
+        .version(false)
+        .help(({ renderDefaultHelp }) => `ROOT HELP\n${renderDefaultHelp()}`)
+        .command(child);
+
+      // The interactive shell's `help` command renders `clone().printHelp()`.
+      const output = (child as unknown as InternalCLI).clone().formatHelp();
+      expect(output).toContain('ROOT HELP');
+      expect(output).toContain('Usage:');
+      expect(output).not.toContain('--version');
+    });
+  });
+
+  describe('per-option formatHelpText', () => {
+    it('should use custom formatHelpText for an option', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('foo', {
+          type: 'string',
+          description: 'A foo option',
+          formatHelpText: (_option, defaultText) => {
+            return `${defaultText} [CUSTOM]`;
+          },
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('[CUSTOM]');
+      expect(output).toContain('A foo option');
+    });
+
+    it('should use formatHelpText on object properties, including nested ones', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('config', {
+          type: 'object',
+          properties: {
+            host: {
+              type: 'string',
+              description: 'Host name',
+              formatHelpText: (_option, defaultText) =>
+                `${defaultText} [CUSTOM HOST]`,
+            },
+            db: {
+              type: 'object',
+              properties: {
+                url: {
+                  type: 'string',
+                  formatHelpText: () => '    CUSTOM DB URL',
+                },
+              },
+            },
+          },
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('    --config.host - Host name [CUSTOM HOST]');
+      expect(output).toContain('    CUSTOM DB URL');
+      expect(output).not.toContain('--config.db.url');
+    });
+  });
+
+  describe('help context options', () => {
+    it('should provide options with renderHelpText in help callback', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('port', { type: 'number', description: 'Port number' })
+        .option('host', { type: 'string', description: 'Hostname' })
+        .help(({ options, renderDefaultHelp }) => {
+          const optLines = options
+            .filter((o) => o.key !== 'help' && o.key !== 'version')
+            .map((o) => o.renderHelpText());
+          return `Custom:\n${optLines.join('\n')}\n---\n${renderDefaultHelp()}`;
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('Custom:');
+      expect(output).toContain('Port number');
+      expect(output).toContain('Hostname');
+      expect(output).toContain('---');
+    });
+
+    it('should include aliases in renderHelpText output', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('port', {
+          type: 'number',
+          alias: ['p'],
+          description: 'Port number',
+        })
+        .help(({ options }) =>
+          options
+            .filter((o) => o.key === 'port')
+            .map((o) => o.renderHelpText())
+            .join('\n')
+        )
+        .forge(['--help']);
+      expect(getOutput()).toBe('  --port, -p - Port number');
+    });
+
+    it('should respect per-option formatHelpText in renderHelpText', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('port', {
+          type: 'number',
+          description: 'Port',
+          formatHelpText: (_opt, defaultText) => `${defaultText} [CUSTOM PORT]`,
+        })
+        .help(({ options }) => {
+          return options.map((o) => o.renderHelpText()).join('\n');
+        })
+        .forge(['--help']);
+      const output = getOutput();
+      expect(output).toContain('[CUSTOM PORT]');
+    });
+  });
+
+  describe('.catch() error handler', () => {
+    it('should suppress error when handler returns normally', async () => {
+      const { getOutput } = mockConsoleLog();
+      let caughtError: unknown;
+      // No try/catch — forge() should NOT throw since the handler suppresses.
+      await cli('test')
+        .option('name', { type: 'string', required: true })
+        .catch((error) => {
+          caughtError = error;
+          console.log('CAUGHT');
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge([]);
+      expect(caughtError).toBeDefined();
+      expect(getOutput()).toBe('CAUGHT');
+    });
+
+    it('should propagate error when handler rethrows', async () => {
+      let threw = false;
+      try {
+        await cli('test')
+          .option('name', { type: 'string', required: true })
+          .catch((error) => {
+            throw error;
+          })
+          .command('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+          .forge([]);
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+    });
+
+    it('should propagate error when an async handler rethrows', async () => {
+      let threw = false;
+      try {
+        await cli('test')
+          .option('name', { type: 'string', required: true })
+          .catch(async (error) => {
+            await Promise.resolve();
+            throw error;
+          })
+          .command('$0', {
+            handler: () => {
+              // should not run
+            },
+          })
+          .forge([]);
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+    });
+
+    it('should bypass handlers added with .errorHandler()', async () => {
+      let errorHandlerRan = false;
+      let catchRan = false;
+      await cli('test')
+        .option('name', { type: 'string', required: true })
+        .errorHandler(() => {
+          errorHandlerRan = true;
+        })
+        .catch(() => {
+          catchRan = true;
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge([]);
+      expect(catchRan).toBe(true);
+      expect(errorHandlerRan).toBe(false);
+    });
+
+    it('should route command handler errors to the catch handler', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let caught: unknown;
+      await cli('test')
+        .catch((error) => {
+          caught = error;
+        })
+        .command('$0', {
+          handler: () => {
+            throw new Error('boom');
+          },
+        })
+        .forge([]);
+      expect((caught as Error).message).toBe('boom');
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+      errorSpy.mockRestore();
+    });
+
+    it('should propagate async handler errors when the catch handler rethrows', async () => {
+      await expect(
+        cli('test')
+          .catch((error) => {
+            throw error;
+          })
+          .command('$0', {
+            handler: async () => {
+              throw new Error('async boom');
+            },
+          })
+          .forge([])
+      ).rejects.toThrow('async boom');
+    });
+
+    it('should use the catch handler registered on the resolved subcommand', async () => {
+      let rootCaught = false;
+      let childCaught: unknown;
+      await cli('test')
+        .catch(() => {
+          rootCaught = true;
+        })
+        .command('sub', {
+          builder: (argv) =>
+            argv
+              .option('key', { type: 'string', required: true })
+              .catch((error) => {
+                childCaught = error;
+              }),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['sub']);
+      expect(childCaught).toBeInstanceOf(ValidationFailedError);
+      expect(rootCaught).toBe(false);
+    });
+
+    it('should fall back to an ancestor catch handler for subcommands', async () => {
+      let rootCaught: unknown;
+      await cli('test')
+        .catch((error) => {
+          rootCaught = error;
+        })
+        .command('sub', {
+          builder: (argv) => argv.option('key', { type: 'string', required: true }),
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['sub']);
+      expect(rootCaught).toBeInstanceOf(ValidationFailedError);
+    });
+
+    it('should resolve with the final parse when a handler error is suppressed', async () => {
+      let handlerArgs: unknown;
+      const result = await cli('test')
+        .init((app) => {
+          app.option('late', { type: 'string', default: 'value' });
+        })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: (args) => {
+            handlerArgs = args;
+            throw new Error('boom');
+          },
+        })
+        .forge([]);
+      expect(handlerArgs).toMatchObject({ late: 'value' });
+      expect(result).toMatchObject({ late: 'value' });
+    });
+
+    it('should resolve with the partial parse when a validation error is suppressed', async () => {
+      const result = await cli('test')
+        .option('name', { type: 'string', required: true })
+        .init((app) => {
+          app.option('late', { type: 'string' });
+        })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['--late', 'explicit']);
+      expect(result).toMatchObject({ late: 'explicit' });
+      expect(result).not.toHaveProperty('name');
+    });
+
+    it('should provide renderDefaultHelp in catch context', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .option('name', { type: 'string', required: true })
+        .catch((_error, { renderDefaultHelp }) => {
+          console.log(`Error! ${renderDefaultHelp().split('\n')[0]}`);
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge([]);
+      expect(getOutput()).toContain('Error! Usage: test');
+    });
+
+    it('should resolve forge() with the args parsed so far when suppressed', async () => {
+      mockConsoleLog();
+      const result = await cli('test')
+        .option('name', { type: 'string', required: true })
+        .option('count', { type: 'number' })
+        .catch(() => {
+          // suppress
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge(['--count', '3']);
+      expect(result).toBeDefined();
+      expect(result.count).toBe(3);
+    });
+
+    it('should hide disabled builtins in catch renderDefaultHelp', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('test')
+        .version(false)
+        .option('name', { type: 'string', required: true })
+        .catch((_error, { renderDefaultHelp }) => {
+          console.log(renderDefaultHelp());
+        })
+        .command('$0', {
+          handler: () => {
+            // should not run
+          },
+        })
+        .forge([]);
+      expect(getOutput()).toContain('--help');
+      expect(getOutput()).not.toContain('--version');
     });
   });
 });

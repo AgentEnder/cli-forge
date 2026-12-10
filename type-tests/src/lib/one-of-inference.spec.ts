@@ -369,4 +369,22 @@ describe('oneOf Type Inference (CLI layer)', () => {
     expect(colorType).toContain('boolean');
     expect(colorType).not.toContain('undefined');
   });
+
+  it('should accept formatHelpText on a oneOf option', () => {
+    const code = `
+      import { cli } from 'cli-forge';
+
+      cli('test').option('color', {
+        type: 'oneOf',
+        valueTypes: [{ type: 'string' }, { type: 'boolean' }],
+        formatHelpText: (_option, defaultText) => \`\${defaultText} [custom]\`,
+      });
+    `;
+
+    const { program, sourceFile } = createTestProgram(code);
+    const messages = program
+      .getSemanticDiagnostics(sourceFile)
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+    expect(messages).toEqual([]);
+  });
 });

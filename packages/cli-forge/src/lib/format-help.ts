@@ -7,7 +7,10 @@ import {
 } from '@cli-forge/parser';
 import { AnyInternalCLI } from './internal-cli';
 
-export function formatHelp(parentCLI: AnyInternalCLI): string {
+export function formatHelp(
+  parentCLI: AnyInternalCLI,
+  hiddenKeys?: Set<string>
+): string {
   const help: string[] = [];
   let command = parentCLI;
   let epilogue = parentCLI.configuration?.epilogue;
@@ -69,12 +72,19 @@ export function formatHelp(parentCLI: AnyInternalCLI): string {
   const groupedOptions = parentCLI.getGroupedOptions();
   const nonpositionalOptions = Object.values(
     command.parser.configuredOptions
-  ).filter((c) => !c.positional && !c.hidden && !c.configOnly);
+  ).filter(
+    (c) =>
+      !c.positional &&
+      !c.hidden &&
+      !c.configOnly &&
+      !(hiddenKeys && hiddenKeys.has(c.key))
+  );
 
   help.push(...getOptionBlock('Options', nonpositionalOptions, command.parser));
 
   for (const { label, keys } of groupedOptions) {
-    help.push(...getOptionBlock(label, keys, command.parser));
+    const visibleKeys = keys.filter((c) => !hiddenKeys?.has(c.key));
+    help.push(...getOptionBlock(label, visibleKeys, command.parser));
   }
 
   const configOnlyOptions = Object.values(
@@ -118,6 +128,36 @@ export function formatHelp(parentCLI: AnyInternalCLI): string {
   }
 
   return help.join('\n');
+}
+
+/**
+ * Renders a single option's help text line, applying any per-option
+ * `formatHelpText` override.
+ *
+ * Note: The returned text is **not** column-aligned, since alignment
+ * requires knowing all sibling options. This matches the `defaultText`
+ * passed to `formatHelpText` callbacks in the full help output.
+ *
+ * @param option The option configuration.
+ * @param displayKey The display key (may be localized).
+ * @returns The formatted help text line for this option.
+ */
+export function renderOptionHelpText(
+  option: InternalOptionConfig,
+  displayKey: string
+): string {
+  const parts = getOptionParts(option);
+  const flagColumn = buildFlagColumn(
+    displayKey,
+    getDisplayAliases(option, displayKey)
+  );
+  const defaultText = `  ${flagColumn}${parts.length ? ' - ' : ''}${parts.join(
+    ' '
+  )}`;
+  if (option.formatHelpText) {
+    return option.formatHelpText(option as any, defaultText);
+  }
+  return defaultText;
 }
 
 function getOptionParts(option: UnknownOptionConfig) {
@@ -278,42 +318,57 @@ function getOptionBlock(
     lines.push(label + ':');
   }
 
-  // Collect all entries (options + their property sub-entries) into a flat list
+  // Collect all entries (options + their property sub-entries) into a flat list.
+  // Options and properties with a custom `formatHelpText` get a `customRender`
+  // function that replaces the standard aligned rendering for that entry.
   const entries: Array<{
     flagColumn: string;
     parts: string[];
     indent: number;
+    customRender?: (defaultText: string) => string;
   }> = [];
 
   for (const option of options) {
     const displayKey = parser.getDisplayKey(option.key);
     const aliases = getDisplayAliases(option, displayKey);
+    const { formatHelpText } = option;
     entries.push({
       flagColumn: buildFlagColumn(displayKey, aliases),
       parts: getOptionParts(option),
       indent: 0,
+      customRender: formatHelpText
+        ? (defaultText) => formatHelpText(option as any, defaultText)
+        : undefined,
     });
     for (const { key, config } of getPropertyEntries(option)) {
+      const propertyFormatHelpText = config.formatHelpText;
       entries.push({
         flagColumn: `--${key}`,
         parts: getOptionParts(config),
         indent: 2,
+        customRender: propertyFormatHelpText
+          ? (defaultText) => propertyFormatHelpText(config as any, defaultText)
+          : undefined,
       });
     }
   }
 
-  // Compute flag column width accounting for indent so all `-` separators align
+  // Compute flag column width accounting for indent so all `-` separators align.
+  // Custom-rendered entries are excluded from padding calculation.
   let flagColumnWidth = 0;
   for (const entry of entries) {
-    flagColumnWidth = Math.max(
-      flagColumnWidth,
-      entry.indent + entry.flagColumn.length
-    );
+    if (!entry.customRender) {
+      flagColumnWidth = Math.max(
+        flagColumnWidth,
+        entry.indent + entry.flagColumn.length
+      );
+    }
   }
 
-  // Compute padding for each part column across all entries
+  // Compute padding for each part column across standard entries
   const partPadding: number[] = [];
   for (const entry of entries) {
+    if (entry.customRender) continue;
     for (let j = 0; j < entry.parts.length; j++) {
       if (!partPadding[j]) {
         partPadding[j] = 0;
@@ -322,13 +377,22 @@ function getOptionBlock(
     }
   }
 
-  for (const { flagColumn, parts, indent } of entries) {
-    const paddedFlagColumn = flagColumn.padEnd(flagColumnWidth - indent);
-    lines.push(
-      `${' '.repeat(2 + indent)}${paddedFlagColumn}${
-        parts.length ? ' - ' : ''
-      }${parts.map((part, i) => part.padEnd(partPadding[i])).join(' ')}`
-    );
+  // Render in original order — custom entries use their callback,
+  // standard entries use column-aligned formatting.
+  for (const { flagColumn, parts, indent, customRender } of entries) {
+    const defaultText = `${' '.repeat(2 + indent)}${flagColumn}${
+      parts.length ? ' - ' : ''
+    }${parts.join(' ')}`;
+    if (customRender) {
+      lines.push(customRender(defaultText));
+    } else {
+      const paddedFlagColumn = flagColumn.padEnd(flagColumnWidth - indent);
+      lines.push(
+        `${' '.repeat(2 + indent)}${paddedFlagColumn}${
+          parts.length ? ' - ' : ''
+        }${parts.map((part, i) => part.padEnd(partPadding[i])).join(' ')}`
+      );
+    }
   }
   return lines;
 }
