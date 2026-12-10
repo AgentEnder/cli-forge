@@ -2838,6 +2838,64 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
     });
 
+    it('treats an excluded option with no value after the subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--logFile']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile'] });
+    });
+
+    it('parses an option the subcommand redefines with its own definition', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('mode', { type: 'string' })
+        .command('run', {
+          inherits: false,
+          builder: (cmd) => cmd.option('mode', { type: 'boolean' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['run', '--mode']);
+      expect(handlerArgs).toEqual({ mode: true, unmatched: [] });
+    });
+
+    it('keeps the value of a short-flag group that names an excluded option', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('x', { type: 'boolean' })
+        .option('a', { type: 'string' })
+        .command('run', {
+          excludes: ['x'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['run', '-xa', 'value']);
+      expect(handlerArgs).toEqual({ a: 'value', unmatched: ['-x'] });
+    });
+
+    it('filters inheritance for a command registered directly as $0', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('$0', {
+          inherits: false,
+          builder: (cmd) => cmd.option('port', { type: 'number' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--port', '1']);
+      expect(handlerArgs).toEqual({ port: 1, unmatched: [] });
+    });
+
     it('prefers an inherited option given after the subcommand over its default', async () => {
       let port: unknown;
       await cli('app')
