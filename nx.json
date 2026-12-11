@@ -11,7 +11,6 @@
     ],
     "sharedGlobals": ["{workspaceRoot}/.github/workflows/ci.yml"]
   },
-  "nxCloudAccessToken": "MDEwZTk4MGMtMGRiZC00YzhiLWEzYzktNjVkOTYxNDRhOTNjfHJlYWQtd3JpdGU=",
   "targetDefaults": [
     {
       "target": "build",
@@ -78,5 +77,7 @@
   "analytics": true,
   "migrate": {
     "agentic": "claude-code"
-  }
+  },
+  "nxCloudId": "6af227e9103e76a1deb2f213",
+  "nxCloudUrl": "https://staging.nx.app"
 }
