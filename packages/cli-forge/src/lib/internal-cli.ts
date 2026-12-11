@@ -800,7 +800,9 @@ export class InternalCLI<
    */
   private buildOptionInfos(): OptionInfo[] {
     const hiddenKeys = this.getDisabledBuiltinKeys();
-    const opts = Object.values(this.parser.configuredOptions).filter(
+    // A command that filters its inheritance has its own parser.
+    const parser = this.resolveTargetCommand().parser;
+    const opts = Object.values(parser.configuredOptions).filter(
       (c) =>
         !c.positional && !c.hidden && !(hiddenKeys && hiddenKeys.has(c.key))
     );
@@ -808,7 +810,7 @@ export class InternalCLI<
       key: opt.key,
       config: opt,
       renderHelpText: () =>
-        renderOptionHelpText(opt, this.parser.getDisplayKey(opt.key)),
+        renderOptionHelpText(opt, parser.getDisplayKey(opt.key)),
     }));
   }
 
@@ -1719,7 +1721,24 @@ export class InternalCLI<
         const own = discoveryParser(
           parser,
           (arg, tokens) => {
-            if (discovered || !commandFor(arg)) {
+            if (discovered) {
+              return false;
+            }
+            // An unknown flag takes the plain tokens after it as values. A
+            // command among them still ends this level, so the tokens after
+            // it reach the command unparsed.
+            if (arg.startsWith('-')) {
+              const end = tokens.findIndex((token) => token.startsWith('-'));
+              const index = tokens
+                .slice(0, end === -1 ? undefined : end)
+                .findIndex((token) => !!commandFor(token));
+              if (index !== -1) {
+                discovered = tokens[index];
+                rest = tokens.splice(index).slice(1);
+              }
+              return false;
+            }
+            if (!commandFor(arg)) {
               return false;
             }
             discovered = arg;

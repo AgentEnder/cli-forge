@@ -3484,6 +3484,42 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ unmatched: [] });
     });
 
+    it('gives the tokens after a command to it when a child flag comes first', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = (inherits?: false) =>
+        cli('app')
+          .option('secret', { type: 'string' })
+          .command('run', {
+            inherits,
+            builder: (run) => run.option('port', { type: 'number' }),
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app(false).forge(['--port', '80', 'run', '--secret', 'x']);
+      await app().forge(['--port', '80', 'run', '--secret', 'x']);
+      expect(results).toEqual([
+        { port: 80, unmatched: ['--secret', 'x'] },
+        { port: 80, secret: 'x', unmatched: [] },
+      ]);
+    });
+
+    it('gives a help callback the options of a filtered command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('app')
+        .option('secret', { type: 'string' })
+        .help(({ options }) => options.map((option) => option.key).join(','))
+        .command('run', {
+          inherits: false,
+          builder: (run) => run.option('port', { type: 'number' }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['run', '--help']);
+      expect(getOutput()).toBe('help,version,port');
+    });
+
     it('rejects `inherits` and `excludes` on the same command', () => {
       expect(() =>
         parentCli().command('serve', {
