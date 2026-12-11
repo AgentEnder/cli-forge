@@ -2852,6 +2852,23 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ obj: { name: 'X' }, unmatched: [] });
     });
 
+    it('passes a self-referencing middleware value to a subcommand', async () => {
+      let handlerArgs: Record<string, any> = {};
+      await cli('app')
+        .middleware(() => {
+          const ctx: Record<string, unknown> = { name: 'c' };
+          ctx['self'] = ctx;
+          return { ctx };
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub']);
+      expect(handlerArgs['ctx'].self).toBe(handlerArgs['ctx']);
+    });
+
     it('skips a default factory when the value follows the subcommand', async () => {
       let handlerArgs: Record<string, unknown> = {};
       await cli('app')
@@ -3402,6 +3419,23 @@ describe('cliForge', () => {
         Server:
           --port"
       `);
+    });
+
+    it('runs the builder of a `$0` default registered below the root', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .command('group', {
+          builder: (group) =>
+            group.command('run', {
+              alias: ['$0'],
+              builder: (run) => run.positional('file', { type: 'string' }),
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['group', 'f.txt']);
+      expect(handlerArgs).toEqual({ file: 'f.txt', unmatched: [] });
     });
 
     it('filters for a `$0` default registered below the root', async () => {

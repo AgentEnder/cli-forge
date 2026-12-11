@@ -1628,22 +1628,27 @@ export class InternalCLI<
 
       // A copy of `record` whose plain objects and arrays are new, so a
       // parse seeded with it can't write into `mergedArgs`. Dot-notation
-      // flags change a seeded object in place.
+      // flags change a seeded object in place. Each original maps to one
+      // copy, so a value that refers to itself is copied once.
       const detach = (record: Record<string, unknown>) => {
+        const copies = new Map<object, unknown>();
         const copy = (value: unknown): unknown => {
-          if (Array.isArray(value)) {
-            return value.map(copy);
+          if (value === null || typeof value !== 'object') {
+            return value;
           }
-          if (
-            value !== null &&
-            typeof value === 'object' &&
-            Object.getPrototypeOf(value) === Object.prototype
-          ) {
-            return Object.fromEntries(
-              Object.entries(value).map(([key, item]) => [key, copy(item)])
-            );
+          const isArray = Array.isArray(value);
+          if (!isArray && Object.getPrototypeOf(value) !== Object.prototype) {
+            return value;
           }
-          return value;
+          if (copies.has(value)) {
+            return copies.get(value);
+          }
+          const target: Record<string, unknown> | unknown[] = isArray ? [] : {};
+          copies.set(value, target);
+          for (const [key, item] of Object.entries(value)) {
+            (target as Record<string, unknown>)[key] = copy(item);
+          }
+          return target;
         };
         return copy(record) as Record<string, unknown>;
       };
