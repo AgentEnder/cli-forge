@@ -2804,6 +2804,75 @@ describe('cliForge', () => {
       expect(handlerArgs).toEqual({ tags: ['a', 'b'], unmatched: [] });
     });
 
+    it('reads an array inside an object once at each depth', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = () =>
+        cli('app')
+          .option('obj', {
+            type: 'object',
+            properties: { tags: { type: 'array', items: 'string' } },
+          })
+          .command('sub', {
+            builder: (sub) =>
+              sub.command('deep', {
+                handler: (args) => {
+                  results.push(args);
+                },
+              }),
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app().forge(['sub', '--obj.tags', 'x']);
+      await app().forge(['sub', 'deep', '--obj.tags', 'x']);
+      expect(results).toEqual([
+        { obj: { tags: ['x'] }, unmatched: [] },
+        { obj: { tags: ['x'] }, unmatched: [] },
+      ]);
+    });
+
+    it('keeps a parent middleware change to an object property', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('obj', {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+        })
+        .middleware((args) => {
+          if (args.obj?.name) {
+            args.obj.name = args.obj.name.toUpperCase();
+          }
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--obj.name', 'x']);
+      expect(handlerArgs).toEqual({ obj: { name: 'X' }, unmatched: [] });
+    });
+
+    it('skips a default factory when the value follows the subcommand', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', {
+          type: 'string',
+          default: {
+            factory: () => {
+              throw new Error('missing config');
+            },
+            description: 'from config',
+          },
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--token', 'provided']);
+      expect(handlerArgs).toEqual({ token: 'provided', unmatched: [] });
+    });
+
     it('replaces an object default instead of merging into it', async () => {
       let handlerArgs: Record<string, unknown> = {};
       await cli('app')
@@ -3333,6 +3402,52 @@ describe('cliForge', () => {
         Server:
           --port"
       `);
+    });
+
+    it('filters for a `$0` default registered below the root', async () => {
+      const results: Record<string, unknown>[] = [];
+      const record = (args: Record<string, unknown>) => {
+        results.push(args);
+      };
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('group', {
+          builder: (group) =>
+            group.command('$0', { inherits: false, handler: record }),
+        })
+        .forge(['group']);
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('group', {
+          builder: (group) =>
+            group.command('run', {
+              alias: ['$0'],
+              inherits: false,
+              handler: record,
+            }),
+        })
+        .forge(['group']);
+      expect(results).toEqual([{ unmatched: [] }, { unmatched: [] }]);
+    });
+
+    it('gives root middleware its values before a filtering default runs', async () => {
+      const seen: unknown[] = [];
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .middleware((args) => {
+          seen.push(args.token);
+        })
+        .command('run', {
+          alias: ['$0'],
+          inherits: false,
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge([]);
+      expect(seen).toEqual(['secret']);
+      expect(handlerArgs).toEqual({ unmatched: [] });
     });
 
     it('rejects `inherits` and `excludes` on the same command', () => {
