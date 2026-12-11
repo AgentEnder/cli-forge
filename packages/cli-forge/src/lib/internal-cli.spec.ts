@@ -3520,6 +3520,23 @@ describe('cliForge', () => {
       expect(getOutput()).toBe('help,version,port');
     });
 
+    it('filters a command given as a config object', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command({
+          name: 'serve',
+          inherits: ['verbose'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--verbose', '--dry-run']);
+      expect(handlerArgs).toEqual({
+        verbose: true,
+        unmatched: ['--dry-run'],
+      });
+    });
+
     it('rejects `inherits` and `excludes` on the same command', () => {
       expect(() =>
         parentCli().command('serve', {

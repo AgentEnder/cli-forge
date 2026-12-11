@@ -475,6 +475,76 @@ export class InternalCLI<
     TProviders
   >;
   command<
+    TCommandArgs extends ParsedArgs & Pick<TArgs, TInherited>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TInherited extends OptionKeys<TArgs> = never
+  >(
+    options: { name: TKey } & CLICommandOptions<
+      ParsedArgs & Pick<TArgs, TInherited>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TInherited>, 'inherits'>> & {
+        excludes?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
+    TCommandArgs extends ParsedArgs & Omit<TArgs, TExcluded>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TExcluded extends OptionKeys<TArgs> = never
+  >(
+    options: { name: TKey } & CLICommandOptions<
+      ParsedArgs & Omit<TArgs, TExcluded>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TExcluded>, 'excludes'>> & {
+        inherits?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
     TCommandArgs extends TArgs,
     TChildHandlerReturn = void,
     TCommandName extends string = string,
@@ -507,7 +577,19 @@ export class InternalCLI<
     TProviders
   >;
   command(
-    keyOrCommand: string | Command<any, any, any, any>,
+    keyOrCommand:
+      | string
+      | Command<any, any, any, any>
+      | ({ name: string } & CLICommandOptions<
+          any,
+          any,
+          any,
+          any,
+          any,
+          any,
+          any
+        > &
+          CommandInheritance<string>),
     options?: CLICommandOptions<any, any, any, any, any, any, any> &
       CommandInheritance<string>
   ): any {
