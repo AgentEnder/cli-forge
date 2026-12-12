@@ -1,3 +1,4 @@
+import type { ConfigurationFiles } from '@cli-forge/parser';
 import type { CLI, AnyCLI, ProviderConfig, GlobalProviderConfig } from './public-api';
 import { contextStorage, ForgeContextData } from './async-context';
 
@@ -79,6 +80,31 @@ export interface CommandContext<TArgs, TProviders, TChildren = {}> {
   getChildContext<K extends keyof TChildren>(
     command: K & string
   ): TChildren[K] extends AnyCLI ? InferContextOfCommand<TChildren[K]> : never;
+
+  /**
+   * Writes configuration values by routing each key to its owning provider.
+   *
+   * Delegates to the running CLI's registered config providers. Because the
+   * context is scoped to the currently executing command chain, the
+   * underlying providers see the same resolved config-file locations that
+   * produced `args`, so writes land in the file the value was read from
+   * (when one exists) or the provider's `default` location (when no file
+   * was found).
+   *
+   * @param values Partial configuration to write.
+   */
+  updateConfig(values: Partial<TArgs>): Promise<void>;
+  /**
+   * Writes configuration via an updater callback. The current merged
+   * configuration is exposed through a proxy that records which properties
+   * are assigned; only those keys are written back to their owning
+   * providers.
+   *
+   * @param updater Function that receives the current config and mutates it.
+   */
+  updateConfig(
+    updater: ConfigurationFiles.ConfigUpdater<TArgs>
+  ): Promise<void>;
 }
 
 // ─── Module-level state ───────────────────────────────────────────────────────
@@ -206,6 +232,18 @@ function createCommandContext(store: ForgeContextData): CommandContext<any, any,
       }
       return createCommandContext(store);
     },
+
+    async updateConfig(
+      valuesOrUpdater: Record<string, unknown> | ((current: any) => void)
+    ): Promise<void> {
+      if (!store.updateConfig) {
+        throw new Error(
+          'updateConfig() is not available in this context. ' +
+            'It requires a CLI with registered config providers running under forge() or the SDK.'
+        );
+      }
+      return store.updateConfig(valuesOrUpdater);
+    },
   };
 }
 
@@ -264,7 +302,7 @@ function createCommandContext(store: ForgeContextData): CommandContext<any, any,
  *
  * @example
  * ```ts
- * import { getCommandContext } from 'cli-forge/context';
+ * import { getCommandContext } from 'cli-forge';
  * import { app } from './cli';
  *
  * const ctx = getCommandContext(app);

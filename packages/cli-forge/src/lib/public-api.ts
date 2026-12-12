@@ -709,24 +709,74 @@ export interface CLI<
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 
   /**
-   * Register's a configuration provider for the CLI. See {@link ConfigurationProviders} for built-in providers.
+   * Registers a configuration provider for the CLI. See {@link ConfigurationProviders} for built-in providers.
    *
    * @param provider Provider to register.
    */
   config(
-    provider: ConfigurationFiles.AnyConfigProvider<TArgs>
+    provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
 
   /**
-   * Updates configuration by routing each key to its owning provider.
+   * Registers a pre-built configuration provider with framework-level
+   * metadata such as `default`. Useful with convenience factories like
+   * {@link ConfigurationProviders.JsonFile} that already return a
+   * fully-constructed provider but still need to carry a `default` path
+   * so `updateConfig` can create a config file when none exists.
+   *
+   * @example
+   * ```ts
+   * cli('my-tool')
+   *   .option('theme', { type: 'string' })
+   *   .config(ConfigurationProviders.JsonFile('my-tool.config.json'), {
+   *     default: () => join(process.cwd(), 'my-tool.config.json'),
+   *   });
+   * ```
+   *
+   * @param provider The configuration provider to register.
+   * @param options Framework-level options (e.g. `default`).
+   */
+  config<L extends string | URL = string | URL>(
+    provider: ConfigurationFiles.LocatedConfigProviderRegistration<TArgs, L>,
+    options: { default?: ConfigurationFiles.DefaultConfig<NoInfer<L>> }
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+
+  /**
+   * Registers a configuration provider by class and options.
+   * Framework options like `default` are extracted and stored as metadata.
+   *
+   * @param ctor The provider class constructor.
+   * @param options Constructor options merged with framework options (e.g., `default`).
+   */
+  config<
+    C extends new (
+      opts: any
+    ) => ConfigurationFiles.ConfigProviderRegistration<TArgs>,
+  >(
+    ctor: C,
+    options: ConstructorParameters<C>[0] & {
+      default?: ConfigurationFiles.DefaultConfig<
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
+      >;
+    }
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+
+  /**
+   * Writes configuration values by routing each key to its owning provider.
+   *
+   * Inside a running command that includes this CLI, writes go through that
+   * invocation, like `getCommandContext(cli).updateConfig(...)`. Otherwise
+   * they go through this CLI's own config providers.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    *
    * @param values Partial configuration to write.
    */
   updateConfig(values: Partial<TArgs>): Promise<void>;
   /**
-   * Updates configuration via an updater function. The current merged
-   * configuration is passed via a proxy that tracks which properties are set.
-   * Only properties set during the callback are written back.
+   * Writes configuration via an updater callback.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
    *
    * @param updater Function that receives the current config and mutates it.
    */
@@ -1622,6 +1672,46 @@ export type AnyCLI = CLI<any, any, any, any, any>;
  * ```
  */
 export type UnknownCLI = CLI<ParsedArgs, any, any, any, any>;
+
+/**
+ * Error passed to the error handler chain when a command handler throws
+ * during `forge()`. The original error is on {@link cause}. Once a handler
+ * accepts it, `forge()` resolves. With no custom handler, the default one
+ * prints the error and help and sets `process.exitCode` to 1.
+ *
+ * @example
+ * ```ts
+ * cli('app', {
+ *   handler: async () => {
+ *     throw new Error('bad thing');
+ *   },
+ * })
+ *   .errorHandler((e) => {
+ *     if (e instanceof HandlerExecutionError) {
+ *       console.error('command:', e.command);
+ *       console.error('cause:', e.cause);
+ *     }
+ *   })
+ *   .forge();
+ * ```
+ */
+export class HandlerExecutionError extends Error {
+  override name = 'HandlerExecutionError';
+  /** The command path (e.g. `"my-tool build release"`) whose handler threw. */
+  readonly command: string;
+
+  constructor(command: string, options: { cause: unknown }) {
+    const causeMessage =
+      options.cause instanceof Error
+        ? options.cause.message
+        : String(options.cause);
+    super(
+      `Error executing handler for "${command}": ${causeMessage}`,
+      options as ErrorOptions
+    );
+    this.command = command;
+  }
+}
 
 export type MiddlewareFunction<TArgs extends ParsedArgs, TArgs2> = (
   args: TArgs

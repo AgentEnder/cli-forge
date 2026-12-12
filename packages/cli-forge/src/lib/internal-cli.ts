@@ -40,6 +40,7 @@ import {
   Command,
   CommandInheritance,
   ErrorHandler,
+  HandlerExecutionError,
   HelpCallback,
   HelpContext,
   OptionInfo,
@@ -195,48 +196,61 @@ export class InternalCLI<
 
   private _catchHandler?: CatchHandler<TArgs>;
 
+  // Default error handler chain. User-registered handlers are prepended via
+  // `errorHandler()` and run first, so these act as fallbacks. Handlers that
+  // don't match the error type should re-throw to pass the error to the next
+  // handler in the chain.
   private registeredErrorHandlers: Array<ErrorHandler> = [
+    // Specific: print parse/validation failures using the familiar format.
     (e: unknown, actions) => {
-      if (e instanceof ValidationFailedError) {
-        this.printHelp();
-        console.log();
-        console.log(e.message);
+      if (!(e instanceof ValidationFailedError)) throw e;
+      this.printHelp();
+      console.log();
+      console.log(e.message);
 
-        let currentCommand: InternalCLI<any, any, any, any> = this;
-        for (const cmd of this.commandChain) {
-          const next = currentCommand.registeredCommands[cmd];
-          if (!next) break;
-          currentCommand = next;
-        }
-        const subcommandNames = Object.keys(
-          currentCommand.registeredCommands
-        ).filter((name) => name !== '$0');
-
-        for (const err of e.errors) {
-          console.log(`  - ${err.message}`);
-          if (err instanceof UnknownOptionError) {
-            const suggestion = err.suggestedOptions[0];
-            if (suggestion) {
-              console.log(`    (did you mean '${suggestion}'?)`);
-            }
-            continue;
-          }
-          if (
-            err instanceof UnknownArgumentError &&
-            subcommandNames.length > 0 &&
-            !err.input.startsWith('-')
-          ) {
-            const suggestion = calculateSuggestedString(
-              err.input,
-              subcommandNames
-            );
-            if (suggestion) {
-              console.log(`    (did you mean '${suggestion}'?)`);
-            }
-          }
-        }
-        actions.exit(1);
+      let currentCommand: InternalCLI<any, any, any, any> = this;
+      for (const cmd of this.commandChain) {
+        const next = currentCommand.registeredCommands[cmd];
+        if (!next) break;
+        currentCommand = next;
       }
+      const subcommandNames = Object.keys(
+        currentCommand.registeredCommands
+      ).filter((name) => name !== '$0');
+
+      for (const err of e.errors) {
+        console.log(`  - ${err.message}`);
+        if (err instanceof UnknownOptionError) {
+          const suggestion = err.suggestedOptions[0];
+          if (suggestion) {
+            console.log(`    (did you mean '${suggestion}'?)`);
+          }
+          continue;
+        }
+        if (
+          err instanceof UnknownArgumentError &&
+          subcommandNames.length > 0 &&
+          !err.input.startsWith('-')
+        ) {
+          const suggestion = calculateSuggestedString(
+            err.input,
+            subcommandNames
+          );
+          if (suggestion) {
+            console.log(`    (did you mean '${suggestion}'?)`);
+          }
+        }
+      }
+      actions.exit(1);
+    },
+    // Handler failures: print the error and help, and set exitCode. This
+    // does not exit, so forge() resolves and the process ends on its own.
+    // Other errors pass through and reject forge().
+    (e: unknown) => {
+      if (!(e instanceof HandlerExecutionError)) throw e;
+      if (typeof process !== 'undefined') process.exitCode = 1;
+      console.error(e);
+      this.printHelp();
     },
   ];
 
@@ -1106,85 +1120,101 @@ export class InternalCLI<
       throw validationFailedError;
     }
 
-    try {
-      if (cmd.requiresCommand) {
-        throw new Error(
-          `${[this.name, ...this.commandChain].join(' ')} requires a command`
-        );
+    // A missing command is a user-facing prompt, not a programmer error.
+    if (cmd.requiresCommand) {
+      return this.reportCommandDiagnostic(
+        `${[this.name, ...this.commandChain].join(' ')} requires a command`,
+        args
+      );
+    }
+    if (cmd.configuration?.handler) {
+      for (const middleware of middlewares) {
+        if (executedMiddleware?.has(middleware)) continue;
+        const middlewareResult = await middleware(args as any);
+        if (
+          middlewareResult !== void 0 &&
+          typeof middlewareResult === 'object'
+        ) {
+          args = middlewareResult as T;
+        }
       }
-      if (cmd.configuration?.handler) {
-        for (const middleware of middlewares) {
-          if (executedMiddleware?.has(middleware)) continue;
-          const middlewareResult = await middleware(args as any);
-          if (
-            middlewareResult !== void 0 &&
-            typeof middlewareResult === 'object'
-          ) {
-            args = middlewareResult as T;
-          }
-        }
-        // Keep ALS context args in sync after middleware transformations
-        const store = contextStorage.getStore();
-        if (store) {
-          store.args = args as Record<string, unknown>;
-        }
+      // Keep ALS context args in sync after middleware transformations
+      const store = contextStorage.getStore();
+      if (store) {
+        store.args = args as Record<string, unknown>;
+      }
+      // Handler errors are wrapped in a HandlerExecutionError, with the
+      // original on `.cause`, and run through the error handler chain here.
+      // Once a handler accepts the error, forge() resolves with the args.
+      try {
         await cmd.configuration.handler(args, {
           command: cmd as any,
         });
-        return args;
-      } else {
-        // We can treat a command as a subshell if it has subcommands
-        if (Object.keys(cmd.registeredCommands).length > 0) {
-          if (typeof process === 'undefined' || !process.stdout?.isTTY) {
-            // If we're not in a TTY (or in a browser), we can't run an interactive shell...
-            // Maybe we should warn here?
-          } else if (args.unmatched.length > 0) {
-            // If there are unmatched args, we don't run an interactive shell...
-            // this could represent a user misspelling a subcommand so it gets rather confusing.
-            console.warn(
-              `Warning: Unrecognized command or arguments: ${args.unmatched.join(
-                ' '
-              )}`
-            );
-            cmd.printHelp();
-          } else {
-            const shellMod = await getInteractiveShellModule();
-            if (!shellMod.INTERACTIVE_SHELL) {
-              const tui = new shellMod.InteractiveShell(
-                this as unknown as AnyInternalCLI,
-                {
-                  prependArgs: originalArgV,
-                }
-              );
-              await new Promise<void>((res) => {
-                ['SIGINT', 'SIGTERM', 'SIGQUIT'].forEach((s) =>
-                  process?.on(s, () => {
-                    tui.close();
-                    res();
-                  })
-                );
-              });
-            }
-          }
-        }
-        // No subcommands so subshell doesn't make sense
-        // No handler, so nothing to run
-        else {
-          throw new Error(
-            `${[this.name, ...this.commandChain].join(' ')} is not implemented.`
-          );
-        }
+      } catch (cause) {
+        const error = new HandlerExecutionError(
+          [this.name, ...this.commandChain].join(' '),
+          { cause }
+        );
+        // A `.catch()` handler replaces the chain, so leave the error to it.
+        if (this.resolveCatchHandler()) throw error;
+        if (!this.runErrorHandlers(error)) throw error;
       }
-    } catch (e) {
-      // A `.catch()` handler owns error output, so let `withErrorHandlers`
-      // route the error to it.
-      if (this.resolveCatchHandler()) {
-        throw e;
-      }
-      if (typeof process !== 'undefined') process.exitCode = 1;
-      console.error(e);
-      this.printHelp();
+      return args;
     }
+
+    // We can treat a command as a subshell if it has subcommands
+    if (Object.keys(cmd.registeredCommands).length > 0) {
+      if (typeof process === 'undefined' || !process.stdout?.isTTY) {
+        // If we're not in a TTY (or in a browser), we can't run an interactive shell...
+        // Maybe we should warn here?
+      } else if (args.unmatched.length > 0) {
+        // If there are unmatched args, we don't run an interactive shell...
+        // this could represent a user misspelling a subcommand so it gets rather confusing.
+        console.warn(
+          `Warning: Unrecognized command or arguments: ${args.unmatched.join(
+            ' '
+          )}`
+        );
+        cmd.printHelp();
+      } else {
+        const shellMod = await getInteractiveShellModule();
+        if (!shellMod.INTERACTIVE_SHELL) {
+          const tui = new shellMod.InteractiveShell(
+            this as unknown as AnyInternalCLI,
+            {
+              prependArgs: originalArgV,
+            }
+          );
+          await new Promise<void>((res) => {
+            ['SIGINT', 'SIGTERM', 'SIGQUIT'].forEach((s) =>
+              process?.on(s, () => {
+                tui.close();
+                res();
+              })
+            );
+          });
+        }
+      }
+      return args;
+    }
+
+    // No handler and no subcommands, so there is nothing to run.
+    return this.reportCommandDiagnostic(
+      `${[this.name, ...this.commandChain].join(' ')} is not implemented.`,
+      args
+    );
+  }
+
+  /**
+   * Reports a command that cannot run. A `.catch()` handler receives it as
+   * an error; otherwise it prints with help and sets the exit code.
+   */
+  private reportCommandDiagnostic<T>(message: string, args: T): T {
+    const error = new Error(message);
+    if (this.resolveCatchHandler()) throw error;
+    if (typeof process !== 'undefined') process.exitCode = 1;
+    console.error(error);
+    this.printHelp();
     return args;
   }
 
@@ -1305,6 +1335,8 @@ export class InternalCLI<
         if (cmd._configuration?.builder) {
           cmd._configuration.builder(cmd as any);
         }
+        const pendingDefaults = cmd.parser.resolveConfigDefaults();
+        if (pendingDefaults) await pendingDefaults;
         parsedArgs = cmd.parser.parse(argsOrArgv);
       } else {
         // Object args: skip validation, apply defaults, run middleware
@@ -1363,6 +1395,13 @@ export class InternalCLI<
         providerChain.unshift(providerWalk);
         providerWalk = providerWalk._parent;
       }
+
+      // Writes see the same config providers forge() would. The clone holds
+      // what the builder registered; ancestors hold the rest, root first.
+      const configWriter = cmd.parser.clone();
+      for (const ancestor of providerChain.slice(0, -1).reverse()) {
+        configWriter.inheritConfigProviders(ancestor.parser);
+      }
       const sdkContextData: ForgeContextData = {
         args: parsedArgs as Record<string, unknown>,
         commandChain: [],
@@ -1373,6 +1412,8 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: true,
         resolving: new Set(),
+        updateConfig: (valuesOrUpdater) =>
+          configWriter.updateConfig(valuesOrUpdater as any),
       };
       for (const providerNode of providerChain) {
         for (const [key, reg] of providerNode.registeredProviders) {
@@ -1512,9 +1553,11 @@ export class InternalCLI<
     } catch (e) {
       // A .catch() handler replaces the default chain. If it returns
       // normally the error is suppressed; if it throws, the error propagates.
+      // It sees what the command handler threw, not the wrapper.
       const catchHandler = this.resolveCatchHandler();
       if (catchHandler) {
-        await catchHandler(e, {
+        const reported = e instanceof HandlerExecutionError ? e.cause : e;
+        await catchHandler(reported, {
           cli: this.resolveTargetCommand() as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
           exit: (c) => {
             if (typeof process !== 'undefined') process.exit(c);
@@ -1525,21 +1568,31 @@ export class InternalCLI<
         return getSuppressedResult();
       }
 
-      for (const handler of this.registeredErrorHandlers) {
-        try {
-          handler(e, {
-            exit: (c) => {
-              if (typeof process !== 'undefined') process.exit(c);
-            },
-          });
-          // Error was handled, no need to continue
-          break;
-        } catch {
-          // Error was not handled, continue to the next handler
-        }
-      }
+      this.runErrorHandlers(e);
       throw e;
     }
+  }
+
+  /**
+   * Runs the error handler chain until one handler accepts the error.
+   * A handler passes an error on by re-throwing it.
+   *
+   * @returns true when a handler accepted the error.
+   */
+  private runErrorHandlers(e: unknown): boolean {
+    for (const handler of this.registeredErrorHandlers) {
+      try {
+        handler(e, {
+          exit: (c) => {
+            if (typeof process !== 'undefined') process.exit(c);
+          },
+        });
+        return true;
+      } catch {
+        // Not handled, try the next handler
+      }
+    }
+    return false;
   }
 
   errorHandler(
@@ -1588,14 +1641,59 @@ export class InternalCLI<
   }
 
   config(
-    provider: ConfigurationFiles.AnyConfigProvider<TArgs>
+    provider: ConfigurationFiles.ConfigProviderRegistration<TArgs>
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+  config<L extends string | URL = string | URL>(
+    provider: ConfigurationFiles.LocatedConfigProviderRegistration<TArgs, L>,
+    options: { default?: ConfigurationFiles.DefaultConfig<NoInfer<L>> }
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+  config<
+    C extends new (
+      opts: any
+    ) => ConfigurationFiles.ConfigProviderRegistration<TArgs>,
+  >(
+    ctor: C,
+    options: ConstructorParameters<C>[0] & {
+      default?: ConfigurationFiles.DefaultConfig<
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
+      >;
+    }
+  ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+  config<
+    C extends new (
+      opts: any
+    ) => ConfigurationFiles.ConfigProviderRegistration<TArgs>,
+  >(
+    providerOrCtor: ConfigurationFiles.ConfigProviderRegistration<TArgs> | C,
+    options?: ConstructorParameters<C>[0] & {
+      default?: ConfigurationFiles.DefaultConfig<
+        ConfigurationFiles.RegistrationLocation<InstanceType<C>>
+      >;
+    }
   ): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
-    this.parser.config(
-      provider as ConfigurationFiles.AnyConfigProvider<any>
-    );
-    return this as unknown as CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>;
+    if (options !== undefined) {
+      this.parser.config(providerOrCtor as any, options);
+    } else {
+      this.parser.config(
+        providerOrCtor as ConfigurationFiles.ConfigProviderRegistration<any>
+      );
+    }
+    return this as unknown as CLI<
+      TArgs,
+      THandlerReturn,
+      TChildren,
+      TParent,
+      TProviders
+    >;
   }
 
+  /**
+   * Inside a running command that includes this CLI, this writes through
+   * that invocation, like `getCommandContext(cli).updateConfig(...)`.
+   * Otherwise it writes through this CLI's parser.
+   *
+   * @deprecated Prefer `getCommandContext(cli).updateConfig(...)`.
+   */
   async updateConfig(values: Partial<TArgs>): Promise<void>;
   async updateConfig(
     updater: ConfigurationFiles.ConfigUpdater<TArgs>
@@ -1605,6 +1703,13 @@ export class InternalCLI<
       | Partial<TArgs>
       | ConfigurationFiles.ConfigUpdater<TArgs>
   ): Promise<void> {
+    const active = contextStorage.getStore();
+    if (
+      active?.updateConfig &&
+      active.commandIdChain.includes(this.commandId)
+    ) {
+      return active.updateConfig(valuesOrUpdater as any);
+    }
     return this.parser.updateConfig(valuesOrUpdater as any);
   }
 
@@ -1648,6 +1753,15 @@ export class InternalCLI<
     return this.withErrorHandlers(getLatestArgs, async () => {
       let argv: TArgs & { help?: boolean; version?: boolean };
       let validationFailedError: ValidationFailedError<TArgs> | undefined;
+
+      // `commandChain` is mutated during the discovery loop (subcommand
+      // names are pushed as they are matched). Clear it at the start of
+      // every forge() call so a CLI instance can be invoked multiple
+      // times — e.g. in a long-running server or a test that exercises
+      // several command paths — without walking a stale chain on the
+      // second call. Other per-call state (unmatched tokens, parsed
+      // argv) is already local to this closure.
+      this.commandChain = [];
 
       // Run root builder (may register options, init hooks, commands).
       // If the builder came from a $0 alias, skip it here — we defer
@@ -1899,6 +2013,10 @@ export class InternalCLI<
                 )
               )
             : activeParser;
+        // Await only for async config defaults, so forge() stays
+        // synchronous up to the handler otherwise.
+        const pendingDefaults = levelParser.resolveConfigDefaults();
+        if (pendingDefaults) await pendingDefaults;
         // Provisional values stay out of the seed, so this level fills
         // those positionals from its own tokens.
         const seed = detach(
@@ -2080,6 +2198,8 @@ export class InternalCLI<
         }
       }
 
+      const pendingDefaults = activeParser.resolveConfigDefaults();
+      if (pendingDefaults) await pendingDefaults;
       try {
         argv = activeParser
           .clone({
@@ -2107,6 +2227,10 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: false,
         resolving: new Set(),
+        // A subcommand that narrows its inherited options parses with its
+        // own parser, and that parser holds the providers it registered.
+        updateConfig: (valuesOrUpdater) =>
+          activeParser.updateConfig(valuesOrUpdater as any),
       };
 
       // Register providers into context

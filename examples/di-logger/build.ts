@@ -1,4 +1,4 @@
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { app } from './cli';
 
 // The handler lives in its own file so that `typeof app` is fully resolved

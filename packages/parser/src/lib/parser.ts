@@ -1,11 +1,15 @@
 import {
   ConfigurationDocSection,
+  DefaultConfig,
+  RegistrationLocation,
 } from './config-files/configuration-loader';
 import {
   AggregateConfigProvider,
-  AnyConfigProvider,
+  ConfigProviderRegistration,
   ConfigUpdater,
+  ProviderEntry,
   isAggregateConfigProvider,
+  resolveProviderDefaults,
 } from './config-files/aggregate-config-provider';
 import { hideBin } from './helpers';
 import {
@@ -44,9 +48,7 @@ import {
   fromDashedToCamelCase,
   getEnvKey,
 } from './utils/case-transformations';
-import {
-  getEnvironmentProvider,
-} from './environment-provider';
+import { getEnvironmentProvider } from './environment-provider';
 import { isFlag, isNextFlag, readArgKeys } from './utils/flags';
 import { getConfiguredOptionKey } from './utils/get-configured-key';
 import { readDefaultValue } from './utils/read-default-value';
@@ -288,7 +290,7 @@ export class ArgvParser<
    */
   parserMap: Record<string, Parser<any>>;
 
-  private configuredConfigurationProviders: AnyConfigProvider<TArgs>[] = [];
+  private configuredConfigurationProviders: ProviderEntry<TArgs>[] = [];
 
   /**
    * Provenance for the unmatched entries the last parse produced, in the order
@@ -421,10 +423,7 @@ export class ArgvParser<
       }>
   >;
   // OneOf option overload
-  option<
-    TOption extends string,
-    const TConfig extends OneOfOptionConfig<any>
-  >(
+  option<TOption extends string, const TConfig extends OneOfOptionConfig<any>>(
     name: TOption,
     config: TConfig
   ): ArgvParser<
@@ -643,8 +642,108 @@ export class ArgvParser<
    * Registers a configuration provider to read configuration from.
    * @param provider The configuration provider to register.
    */
-  config(provider: AnyConfigProvider<TArgs>) {
-    this.configuredConfigurationProviders.push(provider);
+  config(provider: ConfigProviderRegistration<TArgs>): this;
+  /**
+   * Registers a pre-built configuration provider with framework-level
+   * metadata such as `default`. Use this overload with convenience
+   * factories like {@link ConfigurationProviders.JsonFile} that return a
+   * fully-constructed provider but still need to carry a `default` path.
+   *
+   * @param provider The configuration provider to register.
+   * @param options Framework-level options (e.g. `default`).
+   */
+  config<R extends ConfigProviderRegistration<TArgs>>(
+    provider: R,
+    options: { default?: DefaultConfig<RegistrationLocation<R>> }
+  ): this;
+  /**
+   * Registers a configuration provider by class and options.
+   * Framework options like `default` are extracted and stored as metadata.
+   *
+   * @param ctor The provider class constructor.
+   * @param options Constructor options merged with framework options (e.g., `default`).
+   */
+  config<C extends new (opts: any) => ConfigProviderRegistration<TArgs>>(
+    ctor: C,
+    options: ConstructorParameters<C>[0] & {
+      default?: DefaultConfig<RegistrationLocation<InstanceType<C>>>;
+    }
+  ): this;
+  config<C extends new (opts: any) => ConfigProviderRegistration<TArgs>>(
+    providerOrCtor: ConfigProviderRegistration<TArgs> | C,
+    options?:
+      | { default?: DefaultConfig<any> }
+      | (ConstructorParameters<C>[0] & {
+          default?: DefaultConfig<RegistrationLocation<InstanceType<C>>>;
+        })
+  ): this {
+    if (typeof providerOrCtor === 'function') {
+      if (options === undefined) {
+        throw new TypeError(
+          'ArgvParser.config() requires `options` when registering a configuration provider by constructor.'
+        );
+      }
+
+      // Constructor-based overload: extract framework opts, construct provider
+      const { default: defaultConfig, ...providerOpts } = options as any;
+      const provider = new providerOrCtor(providerOpts);
+      this.registerConfigurationProviders(provider, {
+        default: defaultConfig,
+      });
+    } else if (options !== undefined) {
+      // Pre-built provider with framework metadata
+      this.registerConfigurationProviders(providerOrCtor, {
+        default: (options as { default?: DefaultConfig<any> }).default,
+      });
+    } else {
+      this.registerConfigurationProviders(providerOrCtor);
+    }
+    return this;
+  }
+
+  private registerConfigurationProviders(
+    providers: ConfigProviderRegistration<TArgs>,
+    metadata?: { default?: DefaultConfig<any> }
+  ) {
+    const registrations = Array.isArray(providers) ? providers : [providers];
+    if (registrations.length === 0) return;
+    const [first, ...rest] = registrations;
+
+    // The first entry carries the `default`. Its siblings keep the default
+    // from applying while any of them resolves a file.
+    this.configuredConfigurationProviders.push(
+      metadata?.default != null
+        ? { provider: first, ...metadata, siblings: rest }
+        : { provider: first }
+    );
+    for (const provider of rest) {
+      this.configuredConfigurationProviders.push({ provider });
+    }
+  }
+
+  /**
+   * Resolves every registered config `default`. Parsing reads a provider's
+   * default file when the provider finds no file of its own, and parsing is
+   * synchronous, so await this before {@link parse} when any `default` is an
+   * async function. Each `default` runs at most once.
+   *
+   * @returns A promise only when an async `default` is still pending.
+   */
+  resolveConfigDefaults(): Promise<void> | undefined {
+    return resolveProviderDefaults(this.configuredConfigurationProviders);
+  }
+
+  /**
+   * Places another parser's config providers ahead of this parser's own, so
+   * they win when keys overlap. Entries this parser already has are skipped.
+   * Entries are shared, so each `default` still resolves once.
+   */
+  inheritConfigProviders(from: ArgvParser<any>): this {
+    const own = new Set(this.configuredConfigurationProviders);
+    this.configuredConfigurationProviders = [
+      ...from.configuredConfigurationProviders.filter((e) => !own.has(e)),
+      ...this.configuredConfigurationProviders,
+    ];
     return this;
   }
 
@@ -662,16 +761,18 @@ export class ArgvParser<
   async updateConfig(
     valuesOrUpdater: Partial<TArgs> | ConfigUpdater<TArgs>
   ): Promise<void> {
-    if (!this.cachedAggregate) {
-      this.cachedAggregate = new AggregateConfigProvider(
-        this.configuredConfigurationProviders
-      );
-      this.cachedAggregate.load(getEnvironmentProvider().cwd());
-    }
+    await this.resolveConfigDefaults();
+
+    // Load fresh on every write so ownership reflects the current directory
+    // and the providers registered now, not those of an earlier call.
+    const aggregate = new AggregateConfigProvider(
+      this.configuredConfigurationProviders
+    );
+    aggregate.load(getEnvironmentProvider().cwd());
     if (typeof valuesOrUpdater === 'function') {
-      return this.cachedAggregate.updateConfig(valuesOrUpdater);
+      return aggregate.updateConfig(valuesOrUpdater);
     }
-    return this.cachedAggregate.updateConfig(valuesOrUpdater);
+    return aggregate.updateConfig(valuesOrUpdater);
   }
 
   /**
@@ -756,7 +857,9 @@ export class ArgvParser<
    * @returns The parsed arguments
    */
   parse(
-    argv: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : [],
+    argv: string[] = typeof process !== 'undefined'
+      ? hideBin(process.argv)
+      : [],
     alreadyParsed?: Record<string, unknown>
   ) {
     const argvClone = [...argv];
@@ -815,7 +918,9 @@ export class ArgvParser<
           ),
         }));
         // Handles unmatched flags - only unmatched if NONE of the keys match
-        if (resolved.every(({ configuredKey }) => configuredKey === undefined)) {
+        if (
+          resolved.every(({ configuredKey }) => configuredKey === undefined)
+        ) {
           if (this.options.unmatchedParser(arg, argvClone, this)) {
             arg = argvClone.shift();
             continue;
@@ -895,9 +1000,8 @@ export class ArgvParser<
           if (receivedValue !== undefined) {
             argvClone.unshift(receivedValue);
           }
-          const configuration = this.configuredOptions[
-            configuredKey as keyof TArgs
-          ];
+          const configuration =
+            this.configuredOptions[configuredKey as keyof TArgs];
           const value = tryParseValue(
             this.parserMap[configuration.type],
             {
@@ -972,10 +1076,7 @@ export class ArgvParser<
           : this.normalizeOptions(result)
       ) as TArgs;
     }
-    return this.validateAndNormalizeResults(
-      result,
-      unmatchedOrigins
-    ) as TArgs;
+    return this.validateAndNormalizeResults(result, unmatchedOrigins) as TArgs;
   }
 
   private normalizeOptions(result: any) {
@@ -1209,7 +1310,6 @@ export class ArgvParser<
 
   private cachedConfigKey: number | undefined;
   private cachedConfig: Partial<TArgs> | null | undefined;
-  private cachedAggregate?: AggregateConfigProvider<TArgs>;
 
   private getEnvKey(configuration: InternalOptionConfig) {
     const { envKey: configuredKey, prefix } =
@@ -1231,10 +1331,9 @@ export class ArgvParser<
       this.cachedConfig === undefined ||
       this.cachedConfigKey !== this.configuredConfigurationProviders.length
     ) {
-      this.cachedAggregate = new AggregateConfigProvider(
+      this.cachedConfig = new AggregateConfigProvider(
         this.configuredConfigurationProviders
-      );
-      this.cachedConfig = this.cachedAggregate.load(getEnvironmentProvider().cwd());
+      ).load(getEnvironmentProvider().cwd());
       this.cachedConfigKey = this.configuredConfigurationProviders.length;
     }
     return this.cachedConfig?.[configuration.key as keyof TArgs];
@@ -1430,7 +1529,8 @@ export class ArgvParser<
    */
   getConfigurationDocs(): ConfigurationDocSection[] {
     const sections: ConfigurationDocSection[] = [];
-    for (const provider of this.configuredConfigurationProviders) {
+    for (const entry of this.configuredConfigurationProviders) {
+      const provider = entry.provider;
       if (isAggregateConfigProvider(provider)) {
         sections.push(...provider.describeConfig());
       } else if (provider.describeConfig) {
@@ -1469,9 +1569,9 @@ function validateOption<TConfig extends Internal<UnknownOptionConfig>, TVal>(
   if (optionConfig.type === 'oneOf') {
     if (optionConfig.required && value === undefined) {
       const e = new Error(
-        `Missing required${optionConfig.positional ? ' positional' : ''} option ${
-          optionConfig.key
-        }`
+        `Missing required${
+          optionConfig.positional ? ' positional' : ''
+        } option ${optionConfig.key}`
       );
       delete e.stack;
       throw e;
@@ -1593,10 +1693,7 @@ export class ValidationFailedError<T> extends AggregateError {
 }
 
 export class UnknownArgumentError extends Error {
-  constructor(
-    public input: string,
-    public suggestions: string[] = []
-  ) {
+  constructor(public input: string, public suggestions: string[] = []) {
     super(`Unknown argument: ${input}`);
     this.name = 'UnknownArgumentError';
     delete this.stack;

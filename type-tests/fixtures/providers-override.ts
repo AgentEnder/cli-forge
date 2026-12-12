@@ -5,7 +5,7 @@
  * - Parent-only providers must still be visible from child contexts.
  */
 import { cli } from 'cli-forge';
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 
 export const app = cli('app')
   .provide('db', { kind: 'parent' as const, parentOnly: 1 })

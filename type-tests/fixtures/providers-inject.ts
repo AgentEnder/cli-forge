@@ -4,7 +4,7 @@
  * - Invalid keys produce a type error
  */
 import { cli } from 'cli-forge';
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 
 const app = cli('test')
   .provide('logger', { info: (msg: string) => console.log(msg) })

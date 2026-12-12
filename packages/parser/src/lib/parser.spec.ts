@@ -7,9 +7,21 @@ import {
 } from './parser';
 
 import 'vitest';
-import { expect, describe, it } from 'vitest';
-import { ConfigurationProvider } from './config-files/configuration-loader';
+import { afterEach, beforeEach, expect, describe, it } from 'vitest';
+import {
+  ConfigurationProvider,
+  DefaultConfig,
+} from './config-files/configuration-loader';
 import { AggregateConfigProvider } from './config-files/aggregate-config-provider';
+import { JsonFileConfigLoader } from './config-files/json-file-loader';
+import {
+  MemoryEnvironmentProvider,
+  MemoryFileSystemProvider,
+  getEnvironmentProvider,
+  getFileSystemProvider,
+  setEnvironmentProvider,
+  setFileSystemProvider,
+} from './environment-provider';
 
 interface CustomMatchers<R = unknown> {
   toThrowAggregateErrorContaining: (...expected: Array<string | Error>) => R;
@@ -325,7 +337,10 @@ describe('parser', () => {
       parser({ strict: true })
         .option('foo', { type: 'string' })
         .parse(['--foo', 'hello', '--bar', '42'])
-    ).toThrowAggregateErrorContaining('Unknown argument: --bar', 'Unknown argument: 42');
+    ).toThrowAggregateErrorContaining(
+      'Unknown argument: --bar',
+      'Unknown argument: 42'
+    );
   });
 
   it('should attach suggested options to unknown flags in strict mode', () => {
@@ -416,9 +431,7 @@ describe('parser', () => {
 
   it('should validate required options by default', () => {
     expect(() =>
-      parser()
-        .option('foo', { type: 'string', required: true })
-        .parse([])
+      parser().option('foo', { type: 'string', required: true }).parse([])
     ).toThrowAggregateErrorContaining('Missing required option foo');
   });
 
@@ -1440,6 +1453,79 @@ describe('parser', () => {
         .parse([])
     ).toEqual({ foo: 'fromA', bar: 2, unmatched: [] });
   });
+
+  it('should support registering multiple providers as an array', () => {
+    const providerA: ConfigurationProvider<any> = {
+      resolve: (dir) => join(dir, '.configA'),
+      load: () => ({ foo: 'fromA' }),
+    };
+    const providerB: ConfigurationProvider<any> = {
+      resolve: (dir) => join(dir, '.configB'),
+      load: () => ({ bar: 2 }),
+    };
+
+    expect(
+      parser()
+        .option('foo', { type: 'string' })
+        .option('bar', { type: 'number' })
+        .config([providerA, providerB])
+        .parse([])
+    ).toEqual({ foo: 'fromA', bar: 2, unmatched: [] });
+  });
+
+  it('should support constructors that register multiple providers', () => {
+    class LoaderPair {
+      constructor(options: { foo: string; bar: number }) {
+        return [
+          {
+            resolve: () => 'a',
+            load: () => ({ foo: options.foo }),
+          },
+          {
+            resolve: () => 'b',
+            load: () => ({ bar: options.bar }),
+          },
+        ] as ConfigurationProvider<any>[];
+      }
+    }
+
+    expect(
+      parser()
+        .option('foo', { type: 'string' })
+        .option('bar', { type: 'number' })
+        .config(LoaderPair, { foo: 'hello', bar: 42 })
+        .parse([])
+    ).toEqual({ foo: 'hello', bar: 42, unmatched: [] });
+  });
+
+  it('should accept a pre-built provider with `default` metadata via the (provider, options) overload', async () => {
+    const writes: Array<{ next: any; targetPath?: string | URL }> = [];
+    const provider: ConfigurationProvider<any> = {
+      // Never resolves from cwd — forces the default fallback path.
+      resolve: () => undefined,
+      load: () => ({}),
+      updateConfig: async (updater, options) => {
+        const next =
+          typeof updater === 'function' ? await (updater as any)({}) : updater;
+        writes.push({ next, targetPath: options?.targetPath });
+      },
+    };
+
+    const p = parser()
+      .option('foo', { type: 'string' })
+      .config(provider, { default: '/new/home/config.json' });
+
+    // Still parses successfully (no provider resolved, no values).
+    expect(p.parse([])).toEqual({ unmatched: [] });
+
+    // updateConfig falls through to the default path attached via the
+    // new overload.
+    await p.updateConfig({ foo: 'hello' });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].next).toEqual({ foo: 'hello' });
+    expect(writes[0].targetPath).toBe('/new/home/config.json');
+  });
 });
 
 describe('normalize: false', () => {
@@ -1523,6 +1609,198 @@ describe('pick and omit', () => {
     });
     expect(p.configuredImplies).toEqual({});
     expect(p.parse(['--dryRun'])).toEqual({ dryRun: true, unmatched: [] });
+  });
+});
+
+describe('parser.updateConfig', () => {
+  function makeUpdatableProvider() {
+    const writes: any[] = [];
+    let current: Record<string, any> = {};
+    const provider: ConfigurationProvider<any> = {
+      resolve: () => '/root/.config.json',
+      load: () => current,
+      updateConfig: async (updater, options) => {
+        const next =
+          typeof updater === 'function'
+            ? await (updater as any)(current)
+            : updater;
+        writes.push({ next, targetPath: options?.targetPath });
+        current = next;
+      },
+    };
+    return { provider, writes, getCurrent: () => current };
+  }
+
+  it('should route partial updates to the owning provider before parse runs', async () => {
+    const { provider, writes } = makeUpdatableProvider();
+    const p = parser()
+      .option('foo', { type: 'string' })
+      .option('bar', { type: 'number' })
+      .config(provider);
+
+    await p.updateConfig({ foo: 'hello', bar: 7 });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].next).toEqual({ foo: 'hello', bar: 7 });
+  });
+
+  it('should reflect updated values when parsing after updateConfig', async () => {
+    const { provider } = makeUpdatableProvider();
+    const p = parser()
+      .option('foo', { type: 'string' })
+      .option('bar', { type: 'number' })
+      .config(provider);
+
+    await p.updateConfig({ foo: 'hello', bar: 7 });
+
+    expect(p.parse([])).toEqual({ foo: 'hello', bar: 7, unmatched: [] });
+  });
+
+  it('should fall through to the default target path when no provider resolves', async () => {
+    const writes: any[] = [];
+    const provider: ConfigurationProvider<any> = {
+      resolve: () => undefined,
+      load: () => ({}),
+      updateConfig: async (updater, options) => {
+        const next =
+          typeof updater === 'function' ? await (updater as any)({}) : updater;
+        writes.push({ next, targetPath: options?.targetPath });
+      },
+    };
+
+    class JsonLoader {
+      constructor(_opts: { filename: string }) {
+        return provider;
+      }
+    }
+
+    const p = parser()
+      .option('theme', { type: 'string' })
+      .option('lang', { type: 'string' })
+      .config(JsonLoader as any, {
+        filename: 'my-tool.config.json',
+        default: '/new/home/my-tool.config.json',
+      });
+
+    await p.updateConfig({ theme: 'dark', lang: 'fr' });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].next).toEqual({ theme: 'dark', lang: 'fr' });
+    expect(writes[0].targetPath).toBe('/new/home/my-tool.config.json');
+  });
+
+  it('should support lazy default functions returning a target path', async () => {
+    const writes: any[] = [];
+    const provider: ConfigurationProvider<any> = {
+      resolve: () => undefined,
+      load: () => ({}),
+      updateConfig: async (_updater, options) => {
+        writes.push(options?.targetPath);
+      },
+    };
+
+    class JsonLoader {
+      constructor(_opts: { filename: string }) {
+        return provider;
+      }
+    }
+
+    let callCount = 0;
+    const p = parser()
+      .option('key', { type: 'string' })
+      .config(JsonLoader as any, {
+        filename: 'my.json',
+        default: () => {
+          callCount++;
+          return '/fresh/my.json';
+        },
+      });
+
+    await p.updateConfig({ key: 'value' });
+
+    expect(callCount).toBe(1);
+    expect(writes).toEqual(['/fresh/my.json']);
+  });
+
+  it('should throw a descriptive error when no provider resolves and no default is configured', async () => {
+    const provider: ConfigurationProvider<any> = {
+      resolve: () => undefined,
+      load: () => ({}),
+      updateConfig: async () => {},
+    };
+
+    const p = parser().option('foo', { type: 'string' }).config(provider);
+
+    await expect(p.updateConfig({ foo: 'bar' })).rejects.toThrow(
+      /no provider resolved/
+    );
+  });
+
+  it('should route each key to its owning provider across multiple providers', async () => {
+    const writesA: any[] = [];
+    const writesB: any[] = [];
+    const providerA: ConfigurationProvider<any> = {
+      resolve: () => '/root/.a',
+      load: () => ({ alpha: 'a-value' }),
+      updateConfig: async (updater) => {
+        const next =
+          typeof updater === 'function'
+            ? await (updater as any)({ alpha: 'a-value' })
+            : updater;
+        writesA.push(next);
+      },
+    };
+    const providerB: ConfigurationProvider<any> = {
+      resolve: () => '/root/.b',
+      load: () => ({ beta: 'b-value' }),
+      updateConfig: async (updater) => {
+        const next =
+          typeof updater === 'function'
+            ? await (updater as any)({ beta: 'b-value' })
+            : updater;
+        writesB.push(next);
+      },
+    };
+
+    const p = parser()
+      .option('alpha', { type: 'string' })
+      .option('beta', { type: 'string' })
+      .config([providerA, providerB]);
+
+    await p.updateConfig({ alpha: 'A2', beta: 'B2' });
+
+    expect(writesA).toEqual([{ alpha: 'A2' }]);
+    expect(writesB).toEqual([{ beta: 'B2' }]);
+  });
+
+  it('should support updater function via proxy tracking', async () => {
+    const writes: any[] = [];
+    let current: Record<string, any> = { alpha: 'orig', count: 5 };
+    const provider: ConfigurationProvider<any> = {
+      resolve: () => '/root/.config',
+      load: () => current,
+      updateConfig: async (updater) => {
+        const next =
+          typeof updater === 'function'
+            ? await (updater as any)(current)
+            : updater;
+        writes.push(next);
+        current = next;
+      },
+    };
+
+    const p = parser()
+      .option('alpha', { type: 'string' })
+      .option('count', { type: 'number' })
+      .config(provider);
+
+    await p.updateConfig((config) => {
+      config.count = (config as any).count + 1;
+    });
+
+    expect(writes).toHaveLength(1);
+    // Only `count` was set, `alpha` should be untouched from the original
+    expect(writes[0]).toEqual({ alpha: 'orig', count: 6 });
   });
 });
 
@@ -1684,3 +1962,294 @@ export async function withEnv(
     process.env = original;
   }
 }
+
+describe('config `default` locations', () => {
+  const originalFs = getFileSystemProvider();
+  const originalEnv = getEnvironmentProvider();
+  let fs: MemoryFileSystemProvider;
+
+  beforeEach(() => {
+    fs = new MemoryFileSystemProvider();
+    setFileSystemProvider(fs);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/work' }));
+  });
+
+  afterEach(() => {
+    setFileSystemProvider(originalFs);
+    setEnvironmentProvider(originalEnv);
+  });
+
+  const userTool = (defaultPath: DefaultConfig = '/home/.config/tool.json') =>
+    parser()
+      .option('theme', { type: 'string', default: 'light' })
+      .option('count', { type: 'number' })
+      .config(JsonFileConfigLoader, {
+        filename: 'tool.json',
+        default: defaultPath,
+      });
+
+  const readJson = (path: string) => JSON.parse(fs.files[path]);
+
+  it('reads a written default file back on a later parse', async () => {
+    await userTool().updateConfig({ theme: 'dark' });
+    expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+
+    expect(userTool().parse([]).theme).toBe('dark');
+  });
+
+  it('merges a default file under a resolving provider key by key', () => {
+    fs.files['/work/project.json'] = JSON.stringify({ theme: 'project' });
+    fs.files['/home/.config/tool.json'] = JSON.stringify({
+      theme: 'user',
+      count: 3,
+    });
+
+    const args = parser()
+      .option('theme', { type: 'string' })
+      .option('count', { type: 'number' })
+      .config(JsonFileConfigLoader, { filename: 'project.json' })
+      .config(JsonFileConfigLoader, {
+        filename: 'tool.json',
+        default: '/home/.config/tool.json',
+      })
+      .parse([]);
+
+    expect(args.theme).toBe('project');
+    expect(args.count).toBe(3);
+  });
+
+  it('writes updater changes back to the default file they were read from', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ count: 5 });
+
+    await userTool().updateConfig((config) => {
+      config.count = (config.count ?? 0) + 1;
+    });
+
+    expect(readJson('/home/.config/tool.json')).toEqual({ count: 6 });
+  });
+
+  it('reads and writes the cwd file when it resolves, even if empty', async () => {
+    fs.files['/work/tool.json'] = '{}';
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ count: 5 });
+
+    await userTool().updateConfig((config) => {
+      config.count = (config.count ?? 0) + 1;
+    });
+
+    expect(readJson('/work/tool.json')).toEqual({ count: 1 });
+    expect(readJson('/home/.config/tool.json')).toEqual({ count: 5 });
+  });
+
+  it('requires async defaults to be resolved before parsing', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    const p = userTool(async () => '/home/.config/tool.json');
+
+    expect(() => p.parse([])).toThrow(/resolveConfigDefaults/);
+
+    await p.resolveConfigDefaults();
+    expect(p.parse([]).theme).toBe('dark');
+  });
+
+  it('retries an async default after it rejects', async () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    let calls = 0;
+    const p = userTool(async () => {
+      calls++;
+      if (calls === 1) throw new Error('HOME unset');
+      return '/home/.config/tool.json';
+    });
+
+    await expect(p.resolveConfigDefaults()).rejects.toThrow('HOME unset');
+    await p.resolveConfigDefaults();
+
+    expect(p.parse([]).theme).toBe('dark');
+    expect(calls).toBe(2);
+  });
+
+  it('reads a default file for a read-only provider', () => {
+    fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+    const readOnly: ConfigurationProvider<any> = {
+      resolve: () => undefined,
+      load: (file) => JSON.parse(fs.readFileSync(file as string)),
+    };
+
+    const args = parser()
+      .option('theme', { type: 'string' })
+      .config(readOnly, { default: '/home/.config/tool.json' })
+      .parse([]);
+
+    expect(args.theme).toBe('dark');
+  });
+
+  describe('with several filenames', () => {
+    const multiTool = () =>
+      parser()
+        .option('theme', { type: 'string' })
+        .config(JsonFileConfigLoader, {
+          filename: ['first.json', 'second.json'],
+          default: '/home/.config/tool.json',
+        });
+
+    it('ignores the default when a later filename resolves', () => {
+      fs.files['/work/second.json'] = JSON.stringify({ theme: 'project' });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      expect(multiTool().parse([]).theme).toBe('project');
+    });
+
+    it('writes to the resolving filename, not the default', async () => {
+      fs.files['/work/second.json'] = JSON.stringify({ theme: 'project' });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      await multiTool().updateConfig({ theme: 'dark' });
+
+      expect(readJson('/work/second.json')).toEqual({ theme: 'dark' });
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'user' });
+    });
+
+    it('reads the default when no filename resolves', () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'user' });
+
+      expect(multiTool().parse([]).theme).toBe('user');
+    });
+
+    it('creates the default file when no filename resolves', async () => {
+      await multiTool().updateConfig({ theme: 'dark' });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+    });
+
+    describe('next to another provider, with the default unused', () => {
+      const withSibling = () =>
+        parser()
+          .option('theme', { type: 'string' })
+          .option('count', { type: 'number' })
+          .config(JsonFileConfigLoader, {
+            filename: ['a.json', 'b.json'],
+            default: '/home/.config/tool.json',
+          })
+          .config(JsonFileConfigLoader, { filename: 'c.json' });
+
+      it('follows extends through every registered provider', () => {
+        fs.files['/work/a.json'] = JSON.stringify({ extends: '/base' });
+        fs.files['/base/c.json'] = JSON.stringify({ count: 7 });
+
+        expect(withSibling().parse([]).count).toBe(7);
+      });
+
+      it('lets an explicit value beat an inherited one', () => {
+        fs.files['/work/a.json'] = JSON.stringify({ extends: '/base' });
+        fs.files['/base/a.json'] = JSON.stringify({ theme: 'base' });
+        fs.files['/work/c.json'] = JSON.stringify({ theme: 'explicit' });
+
+        expect(withSibling().parse([]).theme).toBe('explicit');
+      });
+    });
+  });
+
+  it('writes against the current directory on every update', async () => {
+    fs.files['/a/first.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/b/second.json'] = JSON.stringify({ theme: 'b' });
+    const p = parser()
+      .option('theme', { type: 'string' })
+      .config(JsonFileConfigLoader, { filename: 'first.json' })
+      .config(JsonFileConfigLoader, { filename: 'second.json' });
+
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/a' }));
+    await p.updateConfig({ theme: 'from-a' });
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/b' }));
+    await p.updateConfig({ theme: 'from-b' });
+
+    expect(readJson('/a/first.json')).toEqual({ theme: 'from-a' });
+    expect(readJson('/b/second.json')).toEqual({ theme: 'from-b' });
+  });
+
+  describe('inside a registered aggregate', () => {
+    const nestedTool = (defaultPath: DefaultConfig) =>
+      parser()
+        .option('theme', { type: 'string' })
+        .config(
+          new AggregateConfigProvider<any>([
+            {
+              provider: new JsonFileConfigLoader({ filename: 'tool.json' }),
+              default: defaultPath,
+            },
+          ])
+        );
+
+    it('reads the nested default file', () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      expect(nestedTool('/home/.config/tool.json').parse([]).theme).toBe(
+        'dark'
+      );
+    });
+
+    it('creates the nested default file on a fresh write', async () => {
+      await nestedTool('/home/.config/tool.json').updateConfig({
+        theme: 'dark',
+      });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'dark' });
+    });
+
+    it('writes keys read from the nested default file back to it', async () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      await nestedTool('/home/.config/tool.json').updateConfig((config) => {
+        config.theme = 'light';
+      });
+
+      expect(readJson('/home/.config/tool.json')).toEqual({ theme: 'light' });
+    });
+
+    it('resolves a nested async default', async () => {
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+      const p = nestedTool(async () => '/home/.config/tool.json');
+
+      await p.resolveConfigDefaults();
+
+      expect(p.parse([]).theme).toBe('dark');
+    });
+
+    it('does not read a default while following extends', () => {
+      fs.files['/work/tool.json'] = JSON.stringify({
+        extends: '/elsewhere',
+        lang: 'en',
+      });
+      fs.files['/home/.config/tool.json'] = JSON.stringify({ theme: 'dark' });
+
+      const args = nestedTool('/home/.config/tool.json')
+        .option('lang', { type: 'string' })
+        .parse([]);
+
+      expect(args.lang).toBe('en');
+      expect(args.theme).toBeUndefined();
+    });
+  });
+});
+
+describe('config `default` location types', () => {
+  const pathOnly: ConfigurationProvider<any, string> = {
+    resolve: () => undefined,
+    load: (path) => ({ theme: path.slice(1) }),
+  };
+  const urlOnly: ConfigurationProvider<any, URL> = {
+    resolve: () => undefined,
+    load: (url) => ({ theme: url.pathname }),
+  };
+
+  it('accepts a default that matches the provider location', () => {
+    parser()
+      .config(pathOnly, { default: '/home/tool.json' })
+      .config(urlOnly, { default: new URL('file:///home/tool.json') });
+  });
+
+  it('rejects a mismatched default', () => {
+    parser()
+      // @ts-expect-error The provider only loads string paths.
+      .config(pathOnly, { default: new URL('file:///home/tool.json') })
+      // @ts-expect-error The provider only loads URLs.
+      .config(urlOnly, { default: '/home/tool.json' });
+  });
+});

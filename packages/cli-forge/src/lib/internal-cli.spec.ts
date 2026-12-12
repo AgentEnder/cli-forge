@@ -1,7 +1,19 @@
-import { ValidationFailedError } from '@cli-forge/parser';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ConfigurationFiles,
+  MemoryEnvironmentProvider,
+  MemoryFileSystemProvider,
+  ValidationFailedError,
+  getEnvironmentProvider,
+  getFileSystemProvider,
+  setEnvironmentProvider,
+  setFileSystemProvider,
+} from '@cli-forge/parser';
 import { InternalCLI } from './internal-cli';
-import { cli } from './public-api';
+import { cli, HandlerExecutionError } from './public-api';
+import type { CLI } from './public-api';
+import { getCommandContext } from './context';
+import { ConfigurationProviders } from './configuration-providers';
 import type { PromptProvider } from './prompt-types';
 
 const ORIGINAL_CONSOLE_LOG = console.log;
@@ -353,14 +365,22 @@ describe('cliForge', () => {
 
   it('should print help if command throws', async () => {
     const { getOutput } = mockConsoleLog();
-    await cli('test')
-      .command('foo', {
-        builder: (argv) => argv.option('bar', { type: 'string' }),
-        handler: () => {
-          throw new Error('test');
-        },
-      })
-      .forge(['foo']);
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      await expect(
+        cli('test')
+          .command('foo', {
+            builder: (argv) => argv.option('bar', { type: 'string' }),
+            handler: () => {
+              throw new Error('test');
+            },
+          })
+          .forge(['foo'])
+      ).resolves.toMatchObject({ unmatched: [] });
+    } finally {
+      console.error = originalError;
+    }
     expect(getOutput()).toMatchInlineSnapshot(`
       "Usage: test foo
 
@@ -370,6 +390,199 @@ describe('cliForge', () => {
         --bar     "
     `);
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('handler error propagation', () => {
+    const swallowStderr = () => {
+      const original = console.error;
+      console.error = () => undefined;
+      return () => {
+        console.error = original;
+      };
+    };
+
+    // Runs forge() with a capturing error handler and returns what it saw.
+    async function captureHandlerError(
+      app: ReturnType<typeof cli>,
+      argv: string[]
+    ) {
+      let seen: unknown;
+      await app
+        .errorHandler((e) => {
+          seen = e;
+        })
+        .forge(argv);
+      return seen as HandlerExecutionError;
+    }
+
+    it('does not call process.exit when a handler throws', async () => {
+      const { restore: restoreLog } = mockConsoleLog();
+      const restoreErr = swallowStderr();
+      const exitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((() => undefined) as never);
+      try {
+        await expect(
+          cli('app')
+            .command('run', {
+              handler: () => {
+                throw new Error('boom');
+              },
+            })
+            .forge(['run'])
+        ).resolves.toBeDefined();
+        expect(exitSpy).not.toHaveBeenCalled();
+        expect(process.exitCode).toBe(1);
+      } finally {
+        exitSpy.mockRestore();
+        restoreErr();
+        restoreLog();
+      }
+    });
+
+    it('wraps handler errors in HandlerExecutionError with the original as cause', async () => {
+      const original = new Error('underlying failure');
+      const seen = await captureHandlerError(
+        cli('app').command('run', {
+          handler: () => {
+            throw original;
+          },
+        }),
+        ['run']
+      );
+      expect(seen).toBeInstanceOf(HandlerExecutionError);
+      expect(seen.command).toBe('app run');
+      expect(seen.cause).toBe(original);
+    });
+
+    it('resolves once a custom errorHandler accepts the error', async () => {
+      const { restore: restoreLog } = mockConsoleLog();
+      const restoreErr = swallowStderr();
+      try {
+        let seen: unknown;
+        await expect(
+          cli('app')
+            .errorHandler((e) => {
+              seen = e;
+            })
+            .command('run', {
+              handler: () => {
+                throw new Error('kaboom');
+              },
+            })
+            .forge(['run'])
+        ).resolves.toBeDefined();
+        expect(seen).toBeInstanceOf(HandlerExecutionError);
+        expect(((seen as HandlerExecutionError).cause as Error).message).toBe(
+          'kaboom'
+        );
+        // The custom handler accepted it, so the default one never ran.
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        restoreErr();
+        restoreLog();
+      }
+    });
+
+    it('preserves async handler rejections', async () => {
+      const seen = await captureHandlerError(
+        cli('app').command('run', {
+          handler: async () => {
+            await Promise.resolve();
+            throw new Error('async kaboom');
+          },
+        }),
+        ['run']
+      );
+      expect(seen).toBeInstanceOf(HandlerExecutionError);
+      expect((seen.cause as Error).message).toBe('async kaboom');
+    });
+
+    it('reports the full subcommand path on nested handler failures', async () => {
+      const seen = await captureHandlerError(
+        cli('app').command('build', {
+          builder: (cmd) =>
+            cmd.command('release', {
+              handler: () => {
+                throw new Error('release failed');
+              },
+            }),
+          handler: () => undefined,
+        }),
+        ['build', 'release']
+      );
+      expect(seen.command).toBe('app build release');
+    });
+
+    it('does not wrap framework "missing command" diagnostics', async () => {
+      // demandCommand is a user-facing prompt ("you forgot to specify a
+      // command"), not a handler failure. It should still resolve
+      // gracefully (print help + exitCode) rather than rejecting.
+      const { restore: restoreLog } = mockConsoleLog();
+      const restoreErr = swallowStderr();
+      try {
+        await cli('app')
+          .command('run', { handler: () => undefined })
+          .demandCommand()
+          .forge([]);
+        expect(process.exitCode).toBe(1);
+      } finally {
+        restoreErr();
+        restoreLog();
+      }
+    });
+  });
+
+  describe('repeated forge() calls on the same instance', () => {
+    it('resets commandChain between forge() calls so a CLI instance can run multiple commands', async () => {
+      const calls: string[] = [];
+      const app = cli('app')
+        .command('init', {
+          handler: () => {
+            calls.push('init');
+          },
+        })
+        .command('run', {
+          handler: () => {
+            calls.push('run');
+          },
+        });
+
+      await app.forge(['init']);
+      await app.forge(['run']);
+      await app.forge(['init']);
+
+      expect(calls).toEqual(['init', 'run', 'init']);
+    });
+
+    it('resets commandChain even after a prior forge() call threw', async () => {
+      const { restore } = mockConsoleLog();
+      const originalError = console.error;
+      console.error = () => undefined;
+      try {
+        const calls: string[] = [];
+        const app = cli('app')
+          .command('run', {
+            handler: () => {
+              calls.push('run');
+              throw new Error('boom');
+            },
+          })
+          .command('ok', {
+            handler: () => {
+              calls.push('ok');
+            },
+          });
+
+        await app.forge(['run']);
+        // Second call must not walk a stale chain from the first one.
+        await app.forge(['ok']);
+        expect(calls).toEqual(['run', 'ok']);
+      } finally {
+        console.error = originalError;
+        restore();
+      }
+    });
   });
 
   it('should support subcommands with positional args', async () => {
@@ -3551,6 +3764,214 @@ describe('cliForge', () => {
       );
     });
   });
+
+  describe('updateConfig', () => {
+    let originalEnv: ReturnType<typeof getEnvironmentProvider>;
+    let originalFs: ReturnType<typeof getFileSystemProvider>;
+    let fs: MemoryFileSystemProvider;
+
+    beforeEach(() => {
+      originalEnv = getEnvironmentProvider();
+      originalFs = getFileSystemProvider();
+      fs = new MemoryFileSystemProvider();
+      setEnvironmentProvider(
+        new MemoryEnvironmentProvider({ cwd: '/root' })
+      );
+      setFileSystemProvider(fs);
+    });
+
+    afterEach(() => {
+      setEnvironmentProvider(originalEnv);
+      setFileSystemProvider(originalFs);
+    });
+
+    // These tests exercise the `getCommandContext(app).updateConfig()` flow
+    // the way real users call it: from inside a command handler, after
+    // `forge()` has run the root builder (which is where config providers
+    // get registered).
+
+    it('updates an existing config file resolved from cwd', async () => {
+      fs.writeFileSync(
+        '/root/app.config.json',
+        JSON.stringify({ theme: 'light', lang: 'en' })
+      );
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('theme', { type: 'string' })
+            .option('lang', { type: 'string' })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+            }),
+        handler: async () => {
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
+        },
+      });
+
+      await app.forge([]);
+
+      const written = JSON.parse(fs.readFileSync('/root/app.config.json'));
+      expect(written).toEqual({ theme: 'dark', lang: 'fr' });
+    });
+
+    it('writes to the default path when no config file exists on disk', async () => {
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('theme', { type: 'string' })
+            .option('lang', { type: 'string' })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+              default: '/root/app.config.json',
+            }),
+        handler: async () => {
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
+        },
+      });
+
+      await app.forge([]);
+
+      expect(fs.existsSync('/root/app.config.json')).toBe(true);
+      expect(JSON.parse(fs.readFileSync('/root/app.config.json'))).toEqual({
+        theme: 'dark',
+        lang: 'fr',
+      });
+    });
+
+    it('writes to a config file that a narrowed subcommand registered', async () => {
+      fs.writeFileSync('/root/sub.json', JSON.stringify({ theme: 'light' }));
+      let seen: string | undefined;
+      const app = cli('app')
+        .option('verbose', { type: 'boolean' })
+        .command('sub', {
+          inherits: false,
+          builder: (cmd) =>
+            cmd
+              .option('theme', { type: 'string' })
+              .config(ConfigurationFiles.JsonFileConfigLoader, {
+                filename: 'sub.json',
+              }),
+          handler: async (args) => {
+            seen = args.theme;
+            await getCommandContext<
+              CLI<{ unmatched: string[]; theme?: string }>
+            >().updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.forge(['sub']);
+
+      expect(seen).toBe('light');
+      expect(JSON.parse(fs.readFileSync('/root/sub.json'))).toEqual({
+        theme: 'dark',
+      });
+    });
+
+    it('supports `default` as a lazy function', async () => {
+      let invocations = 0;
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('theme', { type: 'string' })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+              default: () => {
+                invocations++;
+                return '/home/user/.config/app/config.json';
+              },
+            }),
+        handler: async () => {
+          await getCommandContext(app).updateConfig({ theme: 'dark' });
+        },
+      });
+
+      await app.forge([]);
+
+      expect(invocations).toBe(1);
+      expect(
+        fs.existsSync('/home/user/.config/app/config.json')
+      ).toBe(true);
+    });
+
+    it('falls back to default on first write, then writes back to the resolved file on subsequent updates', async () => {
+      // Two updateConfig calls from the same handler. The first creates the
+      // file at the `default` path; the second should go to the freshly
+      // resolved path rather than re-using targetPath, and must merge with
+      // the existing file contents instead of overwriting them.
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('theme', { type: 'string' })
+            .option('lang', { type: 'string' })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+              default: '/root/app.config.json',
+            }),
+        handler: async () => {
+          await getCommandContext(app).updateConfig({ theme: 'dark', lang: 'fr' });
+          await getCommandContext(app).updateConfig({ theme: 'system' });
+        },
+      });
+
+      await app.forge([]);
+
+      expect(JSON.parse(fs.readFileSync('/root/app.config.json'))).toEqual({
+        theme: 'system',
+        lang: 'fr',
+      });
+    });
+
+    it('supports updater functions with proxy tracking on a fresh default path', async () => {
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('count', { type: 'number', default: 0 })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+              default: '/root/app.config.json',
+            }),
+        handler: async () => {
+          await getCommandContext(app).updateConfig((config) => {
+            const prev = (config as { count?: number }).count ?? 0;
+            config.count = prev + 5;
+          });
+        },
+      });
+
+      await app.forge([]);
+
+      expect(JSON.parse(fs.readFileSync('/root/app.config.json'))).toEqual({
+        count: 5,
+      });
+    });
+
+    it('errors clearly when no provider resolves and no default is configured', async () => {
+      // `runCommand` catches handler errors and logs via console.error to
+      // surface them nicely to end users, so we capture the rejection from
+      // inside the handler instead of asserting on `forge()`'s return.
+      let captured: unknown;
+      const app = cli('app', {
+        builder: (args) =>
+          args
+            .option('theme', { type: 'string' })
+            .config(ConfigurationFiles.JsonFileConfigLoader, {
+              filename: 'app.config.json',
+            }),
+        handler: async () => {
+          try {
+            await getCommandContext(app).updateConfig({ theme: 'dark' });
+          } catch (e) {
+            captured = e;
+          }
+        },
+      });
+
+      await app.forge([]);
+
+      expect(captured).toBeInstanceOf(Error);
+      expect((captured as Error).message).toMatch(/no provider resolved/);
+    });
+  });
 });
 
 describe('conflicts and implies with boolean options', () => {
@@ -3626,5 +4047,188 @@ describe('conflicts and implies with boolean options', () => {
   ] as const)('implies: %j', async (argv, expected) => {
     const { errors } = await run([...argv], implying);
     expect(errors).toEqual(expected);
+  });
+});
+
+describe('config writes outside forge()', () => {
+  const originalFs = getFileSystemProvider();
+  const originalEnv = getEnvironmentProvider();
+  let fs: MemoryFileSystemProvider;
+
+  beforeEach(() => {
+    fs = new MemoryFileSystemProvider();
+    setFileSystemProvider(fs);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/work' }));
+  });
+
+  afterEach(() => {
+    setFileSystemProvider(originalFs);
+    setEnvironmentProvider(originalEnv);
+  });
+
+  it('lets CLI.updateConfig run without a running command', async () => {
+    fs.files['/work/tool.json'] = JSON.stringify({ theme: 'light' });
+    const app = cli('app')
+      .option('theme', { type: 'string' })
+      .config(ConfigurationFiles.getJsonFileConfigLoader('tool.json'));
+
+    await app.updateConfig({ theme: 'dark' });
+
+    expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({ theme: 'dark' });
+  });
+
+  it('writes SDK context updates through providers from the command builder', async () => {
+    const app = cli('app').command('init', {
+      builder: (cmd) =>
+        cmd
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'tool.json',
+            default: '/home/user/tool.json',
+          }),
+      handler: async () => {
+        await getCommandContext(app).updateConfig({ theme: 'dark' });
+      },
+    });
+
+    await app.sdk().init([]);
+
+    expect(JSON.parse(fs.files['/home/user/tool.json'])).toEqual({
+      theme: 'dark',
+    });
+  });
+
+  describe('SDK writes with a provider registered on the root', () => {
+    beforeEach(() => {
+      fs.files['/work/tool.json'] = JSON.stringify({ theme: 'light' });
+    });
+
+    it('writes through getCommandContext', async () => {
+      const app = cli('app')
+        .option('theme', { type: 'string' })
+        .config(ConfigurationFiles.JsonFileConfigLoader, {
+          filename: 'tool.json',
+        })
+        .command('set', {
+          handler: async () => {
+            await getCommandContext(app).updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.sdk().set([]);
+
+      expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({
+        theme: 'dark',
+      });
+    });
+
+    it('writes through CLI.updateConfig', async () => {
+      const app = cli('app')
+        .option('theme', { type: 'string' })
+        .config(ConfigurationFiles.JsonFileConfigLoader, {
+          filename: 'tool.json',
+        })
+        .command('set', {
+          handler: async () => {
+            await app.updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.sdk().set([]);
+
+      expect(JSON.parse(fs.files['/work/tool.json'])).toEqual({
+        theme: 'dark',
+      });
+    });
+  });
+
+  it('writes to the right file when forge() runs again from another directory', async () => {
+    fs.files['/a/first.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/b/second.json'] = JSON.stringify({ theme: 'b' });
+    const seen: unknown[] = [];
+    const app = cli('app', {
+      builder: (x) =>
+        x
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'first.json',
+          })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'second.json',
+          }),
+      handler: async (args) => {
+        seen.push(args.theme);
+        await getCommandContext(app).updateConfig({ theme: 'new' });
+      },
+    });
+
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/a' }));
+    await app.forge([]);
+    setEnvironmentProvider(new MemoryEnvironmentProvider({ cwd: '/b' }));
+    await app.forge([]);
+
+    expect(seen).toEqual(['a', 'b']);
+    expect(JSON.parse(fs.files['/a/first.json'])).toEqual({ theme: 'new' });
+    expect(JSON.parse(fs.files['/b/second.json'])).toEqual({ theme: 'new' });
+  });
+
+  it('writes through the receiver when another CLI is running', async () => {
+    fs.files['/work/a.json'] = JSON.stringify({ theme: 'a' });
+    fs.files['/work/b.json'] = JSON.stringify({ theme: 'b' });
+    const b = cli('b')
+      .option('theme', { type: 'string' })
+      .config(ConfigurationFiles.JsonFileConfigLoader, { filename: 'b.json' });
+    const a = cli('a', {
+      builder: (x) =>
+        x
+          .option('theme', { type: 'string' })
+          .config(ConfigurationFiles.JsonFileConfigLoader, {
+            filename: 'a.json',
+          }),
+      handler: async () => {
+        await b.updateConfig({ theme: 'dark' });
+      },
+    });
+
+    await a.forge([]);
+
+    expect(JSON.parse(fs.files['/work/a.json'])).toEqual({ theme: 'a' });
+    expect(JSON.parse(fs.files['/work/b.json'])).toEqual({ theme: 'dark' });
+  });
+});
+
+describe('config `default` location types', () => {
+  const pathOnly: ConfigurationFiles.ConfigurationProvider<any, string> = {
+    resolve: () => undefined,
+    load: (path) => ({ theme: path.slice(1) }),
+  };
+  const urlOnly: ConfigurationFiles.ConfigurationProvider<any, URL> = {
+    resolve: () => undefined,
+    load: (url) => ({ theme: url.pathname }),
+  };
+
+  it('accepts a default that matches the provider location', () => {
+    cli('app')
+      .config(pathOnly, { default: '/home/tool.json' })
+      .config(urlOnly, { default: new URL('file:///home/tool.json') })
+      .config([pathOnly, pathOnly], { default: () => '/home/tool.json' });
+  });
+
+  it('infers a factory provider from the CLI args', () => {
+    cli('app')
+      .option('theme', { type: 'string', default: 'light' })
+      .config(ConfigurationProviders.JsonFile('settings.json'), {
+        default: () => '/home/settings.json',
+      });
+  });
+
+  it('rejects a URL default for a path-only provider', () => {
+    // @ts-expect-error The provider only loads string paths.
+    cli('app').config(pathOnly, { default: new URL('file:///home/tool.json') });
+  });
+
+  it('rejects a path default for a URL-only provider', () => {
+    // @ts-expect-error The provider only loads URLs.
+    cli('app').config(urlOnly, { default: '/home/tool.json' });
   });
 });

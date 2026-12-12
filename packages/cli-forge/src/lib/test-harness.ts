@@ -53,6 +53,15 @@ export interface MockContextOptions<TArgs extends ParsedArgs, TProviders> {
   args?: Partial<TArgs>;
   providers?: MockContextProviders<TArgs, TProviders>;
   commandChain?: string[];
+  /**
+   * Override for `context.updateConfig()` inside the mocked context. If
+   * omitted, calls delegate to the real CLI's parser — so config writes
+   * during tests actually hit disk. Pass a spy or a no-op here to isolate
+   * tests that don't want side effects.
+   */
+  updateConfig?: (
+    valuesOrUpdater: Record<string, unknown> | ((current: any) => void)
+  ) => Promise<void>;
 }
 
 function buildMockContextData<TArgs extends ParsedArgs, TProviders>(
@@ -63,13 +72,26 @@ function buildMockContextData<TArgs extends ParsedArgs, TProviders>(
   // so `getCommandContext(root)` / `getCommandContext(running)` / any
   // ancestor on the chain all validate successfully inside the mock.
   const commandIdChain: string[] = [];
+  let rootCli: AnyInternalCLI | undefined;
   if (cli && InternalCLI.isInternalCLI(cli)) {
     let walk: AnyInternalCLI | undefined = cli;
     while (walk) {
       commandIdChain.unshift(walk.commandId);
+      rootCli = walk;
       walk = walk.getParent() as AnyInternalCLI | undefined;
     }
   }
+
+  // updateConfig resolution: explicit override > real parser (if the mocked
+  // CLI is a real InternalCLI) > undefined (context throws). Threading the
+  // real parser through keeps provenance accurate for tests that exercise
+  // full read/write round trips without going through argv.
+  const resolvedUpdateConfig =
+    options.updateConfig ??
+    (rootCli
+      ? (valuesOrUpdater: Record<string, unknown> | ((current: any) => void)) =>
+          rootCli.getParser().updateConfig(valuesOrUpdater as any)
+      : undefined);
 
   const contextData: ForgeContextData = {
     args: (options.args ?? {}) as Record<string, unknown>,
@@ -79,6 +101,7 @@ function buildMockContextData<TArgs extends ParsedArgs, TProviders>(
     providerFactories: new Map(),
     handlerPhase: true,
     resolving: new Set(),
+    updateConfig: resolvedUpdateConfig,
   };
 
   for (const [key, value] of Object.entries(options.providers ?? {})) {

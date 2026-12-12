@@ -1,4 +1,4 @@
-import { getCommandContext } from 'cli-forge/context';
+import { getCommandContext } from 'cli-forge';
 import { app } from './cli';
 
 export async function runDeploy() {
