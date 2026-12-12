@@ -19,6 +19,13 @@ interface AtaInstance {
 
 let ataInstance: AtaInstance | null = null;
 
+// The playground registers these packages' types from this build. The
+// copies ATA fetches from npm would replace them under the same paths.
+const LOCAL_PACKAGES = [
+  '/node_modules/cli-forge/',
+  '/node_modules/@cli-forge/parser/',
+];
+
 /**
  * Lazily initialize and return the ATA singleton. We dynamically
  * import both `@typescript/ata` and `typescript` so they are only
@@ -53,6 +60,7 @@ async function createAtaInstance(monaco: Monaco): Promise<AtaInstance> {
     },
     delegate: {
       receivedFile: (code: string, path: string) => {
+        if (LOCAL_PACKAGES.some((prefix) => path.startsWith(prefix))) return;
         if (registered.has(path)) return;
         registered.add(path);
         defaults.addExtraLib(code, `file://${path}`);
@@ -78,9 +86,7 @@ async function createAtaInstance(monaco: Monaco): Promise<AtaInstance> {
  * Returns a callback that should be called whenever the editor
  * content changes (typically debounced).
  */
-export async function initAta(
-  monaco: Monaco
-): Promise<(code: string) => void> {
+export async function initAta(monaco: Monaco): Promise<(code: string) => void> {
   if (!ataInstance) {
     ataInstance = await createAtaInstance(monaco);
   }

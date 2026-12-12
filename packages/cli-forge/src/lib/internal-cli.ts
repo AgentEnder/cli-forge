@@ -7,6 +7,7 @@ import {
   LocalizationFunction,
   OptionConfig,
   ParsedArgs,
+  ParserOptions,
   StrictOptions,
   UnknownArgumentError,
   UnknownOptionError,
@@ -37,10 +38,12 @@ import {
   CLICommandOptions,
   CLIHandlerContext,
   Command,
+  CommandInheritance,
   ErrorHandler,
   HelpCallback,
   HelpContext,
   OptionInfo,
+  OptionKeys,
   SDKCommand,
   VersionCallback,
   VersionContext,
@@ -98,6 +101,12 @@ let _internalCliIdCounter = 0;
  * `instanceof` would fail.
  */
 const CLI_FORGE_BRAND = Symbol.for('cli-forge:InternalCLI');
+
+/**
+ * Keys a subcommand always inherits. Every command registers `help` and
+ * `version`, and `unmatched` and `--` are parse results, not options.
+ */
+const ALWAYS_INHERITED = new Set(['help', 'version', 'unmatched', '--']);
 
 export class InternalCLI<
   TArgs extends ParsedArgs = ParsedArgs,
@@ -163,7 +172,8 @@ export class InternalCLI<
 
   private requiresCommand: 'IMPLICIT' | 'EXPLICIT' | false = 'IMPLICIT';
 
-  private _configuration?: CLICommandOptions<any, any>;
+  private _configuration?: CLICommandOptions<any, any> &
+    CommandInheritance<string>;
 
   private _versionOverride?: string;
 
@@ -289,7 +299,11 @@ export class InternalCLI<
     return this._configuration;
   }
 
-  private set configuration(value: CLICommandOptions<any, any> | undefined) {
+  private set configuration(
+    value:
+      | (CLICommandOptions<any, any> & CommandInheritance<string>)
+      | undefined
+  ) {
     this._configuration = value;
   }
 
@@ -389,6 +403,148 @@ export class InternalCLI<
     TProviders
   >;
   command<
+    TCommandArgs extends ParsedArgs & Pick<TArgs, TInherited>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TInherited extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Pick<TArgs, TInherited>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TInherited>, 'inherits'>> & {
+        excludes?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
+    TCommandArgs extends ParsedArgs & Omit<TArgs, TExcluded>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TExcluded extends OptionKeys<TArgs> = never
+  >(
+    key: TKey,
+    options: CLICommandOptions<
+      ParsedArgs & Omit<TArgs, TExcluded>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TExcluded>, 'excludes'>> & {
+        inherits?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
+    TCommandArgs extends ParsedArgs & Pick<TArgs, TInherited>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TInherited extends OptionKeys<TArgs> = never
+  >(
+    options: { name: TKey } & CLICommandOptions<
+      ParsedArgs & Pick<TArgs, TInherited>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TInherited>, 'inherits'>> & {
+        excludes?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
+    TCommandArgs extends ParsedArgs & Omit<TArgs, TExcluded>,
+    TChildHandlerReturn,
+    TKey extends string,
+    TChildChildren = {},
+    TChildProviders = {},
+    TExcluded extends OptionKeys<TArgs> = never
+  >(
+    options: { name: TKey } & CLICommandOptions<
+      ParsedArgs & Omit<TArgs, TExcluded>,
+      TCommandArgs,
+      TChildHandlerReturn,
+      TChildren,
+      CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+      TChildChildren,
+      TChildProviders
+    > &
+      Required<Pick<CommandInheritance<TExcluded>, 'excludes'>> & {
+        inherits?: never;
+      }
+  ): CLI<
+    TArgs,
+    THandlerReturn,
+    TChildren & {
+      [key in TKey]: CLI<
+        TCommandArgs,
+        TChildHandlerReturn,
+        TChildChildren,
+        CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders>,
+        TChildProviders
+      >;
+    },
+    TParent,
+    TProviders
+  >;
+  command<
     TCommandArgs extends TArgs,
     TChildHandlerReturn = void,
     TCommandName extends string = string,
@@ -421,14 +577,32 @@ export class InternalCLI<
     TProviders
   >;
   command(
-    keyOrCommand: string | Command<any, any, any, any>,
-    options?: CLICommandOptions<any, any, any, any, any, any, any>
+    keyOrCommand:
+      | string
+      | Command<any, any, any, any>
+      | ({ name: string } & CLICommandOptions<
+          any,
+          any,
+          any,
+          any,
+          any,
+          any,
+          any
+        > &
+          CommandInheritance<string>),
+    options?: CLICommandOptions<any, any, any, any, any, any, any> &
+      CommandInheritance<string>
   ): any {
     if (typeof keyOrCommand === 'string') {
       const key = keyOrCommand;
       if (!options) {
         throw new Error(
           'options must be provided when calling `command` with a string'
+        );
+      }
+      if (options.inherits !== undefined && options.excludes !== undefined) {
+        throw new Error(
+          `Command '${key}' sets both \`inherits\` and \`excludes\`. Use one or the other.`
         );
       }
       if (key === '$0' || options.alias?.includes('$0')) {
@@ -438,10 +612,15 @@ export class InternalCLI<
           handler: options.handler as any,
           description: options.description,
         });
-        // Only defer the builder when it came from an alias (e.g.,
-        // command('search', { alias: ['$0'] })). When key === '$0',
-        // the command IS the root and its builder should run normally.
-        if (key !== '$0' && options.alias?.includes('$0')) {
+        // Defer the builder when it came from an alias (e.g.,
+        // command('search', { alias: ['$0'] })), or when the command
+        // filters its inheritance and must build on a filtered parser.
+        // Otherwise a `$0` key IS the root and its builder runs normally.
+        if (
+          (key !== '$0' && options.alias?.includes('$0')) ||
+          options.inherits !== undefined ||
+          options.excludes !== undefined
+        ) {
           this.builderIsFrom$0Alias = true;
         }
       }
@@ -703,7 +882,9 @@ export class InternalCLI<
    */
   private buildOptionInfos(): OptionInfo[] {
     const hiddenKeys = this.getDisabledBuiltinKeys();
-    const opts = Object.values(this.parser.configuredOptions).filter(
+    // A command that filters its inheritance has its own parser.
+    const parser = this.resolveTargetCommand().parser;
+    const opts = Object.values(parser.configuredOptions).filter(
       (c) =>
         !c.positional && !c.hidden && !(hiddenKeys && hiddenKeys.has(c.key))
     );
@@ -711,7 +892,7 @@ export class InternalCLI<
       key: opt.key,
       config: opt,
       renderHelpText: () =>
-        renderOptionHelpText(opt, this.parser.getDisplayKey(opt.key)),
+        renderOptionHelpText(opt, parser.getDisplayKey(opt.key)),
     }));
   }
 
@@ -1080,6 +1261,19 @@ export class InternalCLI<
       ) as THandlerReturn;
   }
 
+  /**
+   * Returns `cmd` and its ancestors, root first.
+   */
+  private collectCommandChain(cmd: AnyInternalCLI): AnyInternalCLI[] {
+    const chain: AnyInternalCLI[] = [];
+    let current: AnyInternalCLI | undefined = cmd;
+    while (current) {
+      chain.unshift(current);
+      current = current._parent;
+    }
+    return chain;
+  }
+
   sdk(): SDKCommand<TArgs, THandlerReturn, TChildren> {
     return this.buildSDKProxy(this) as SDKCommand<
       TArgs,
@@ -1134,15 +1328,30 @@ export class InternalCLI<
         };
       }
 
-      // Collect and run middleware from the command chain
-      const middlewares = self.collectMiddlewareChain(targetCmd);
-      for (const mw of middlewares) {
-        const middlewareResult = await mw(parsedArgs);
-        if (
-          middlewareResult !== void 0 &&
-          typeof middlewareResult === 'object'
-        ) {
-          parsedArgs = middlewareResult;
+      // Run middleware from root to target. A command that filters its
+      // inheritance drops the keys its ancestors' middleware added.
+      const callerKeys = new Set(Object.keys(parsedArgs));
+      const executed = new Set<(args: any) => unknown>();
+      for (const level of self.collectCommandChain(targetCmd)) {
+        if (level.filtersInheritance()) {
+          for (const key of Object.keys(parsedArgs)) {
+            if (!callerKeys.has(key) && !level.inherits(key)) {
+              delete parsedArgs[key];
+            }
+          }
+        }
+        for (const mw of level.registeredMiddleware) {
+          if (executed.has(mw)) {
+            continue;
+          }
+          executed.add(mw);
+          const middlewareResult = await mw(parsedArgs);
+          if (
+            middlewareResult !== void 0 &&
+            typeof middlewareResult === 'object'
+          ) {
+            parsedArgs = middlewareResult;
+          }
         }
       }
 
@@ -1219,24 +1428,6 @@ export class InternalCLI<
         return undefined;
       },
     });
-  }
-
-  private collectMiddlewareChain(
-    cmd: AnyInternalCLI
-  ): Array<(args: any) => unknown | Promise<unknown>> {
-    const chain: AnyInternalCLI[] = [];
-    let current: AnyInternalCLI | undefined = cmd;
-    while (current) {
-      chain.unshift(current);
-      current = current._parent;
-    }
-    const seen = new Set<(args: any) => unknown | Promise<unknown>>();
-    for (const c of chain) {
-      for (const mw of c.registeredMiddleware) {
-        seen.add(mw);
-      }
-    }
-    return [...seen];
   }
 
   enableInteractiveShell(): CLI<TArgs, THandlerReturn, TChildren, TParent, TProviders> {
@@ -1433,7 +1624,20 @@ export class InternalCLI<
    * @param args argv. Defaults to process.argv.slice(2)
    * @returns Promise that resolves when the handler completes.
    */
-  forge = (args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []) => {
+  forge = (
+    args: string[] = typeof process !== 'undefined' ? hideBin(process.argv) : []
+  ) => {
+    // A filtering $0 default swaps in a narrowed parser for this run.
+    // Restore the root's own state so the next run starts from it.
+    const rootParser = this.parser;
+    const deferDefaultBuilder = this.builderIsFrom$0Alias;
+    return this.forgeOnce(args).finally(() => {
+      this.parser = rootParser;
+      this.builderIsFrom$0Alias = deferDefaultBuilder;
+    });
+  };
+
+  private forgeOnce = (args: string[]) => {
     // Accumulates parsed values across command levels.
     const mergedArgs: any = {};
 
@@ -1484,34 +1688,247 @@ export class InternalCLI<
       let currentCmd: AnyInternalCLI = this;
       const executedMiddleware = new Set<(args: any) => void>();
 
-       
+      // The parser for the deepest command entered so far. A command that
+      // filters its inheritance gets a filtered copy, so the parent's parser
+      // never loses options.
+      let activeParser: ArgvParser<any> = this.parser;
+
+      // Narrows `activeParser` and `mergedArgs` to what `cmd` inherits.
+      const applyInheritance = (cmd: AnyInternalCLI) => {
+        if (!cmd.filtersInheritance()) {
+          return;
+        }
+        activeParser = activeParser.pick(
+          Object.keys(activeParser.configuredOptions).filter((key) =>
+            cmd.inherits(key)
+          )
+        );
+        for (const key of Object.keys(mergedArgs)) {
+          if (!cmd.inherits(key)) {
+            delete mergedArgs[key];
+          }
+        }
+      };
+
+      // A copy of `record` whose plain objects and arrays are new, so a
+      // parse seeded with it can't write into `mergedArgs`. Dot-notation
+      // flags change a seeded object in place. Each original maps to one
+      // copy, so a value that refers to itself is copied once.
+      const detach = (record: Record<string, unknown>) => {
+        const copies = new Map<object, unknown>();
+        const copy = (value: unknown): unknown => {
+          if (value === null || typeof value !== 'object') {
+            return value;
+          }
+          const isArray = Array.isArray(value);
+          if (!isArray && Object.getPrototypeOf(value) !== Object.prototype) {
+            return value;
+          }
+          if (copies.has(value)) {
+            return copies.get(value);
+          }
+          const target: Record<string, unknown> | unknown[] = isArray ? [] : {};
+          copies.set(value, target);
+          for (const [key, item] of Object.entries(value)) {
+            (target as Record<string, unknown>)[key] = copy(item);
+          }
+          return target;
+        };
+        return copy(record) as Record<string, unknown>;
+      };
+
+      // The command registered on `currentCmd` that `token` names, if any.
+      const commandFor = (token: string): AnyInternalCLI | undefined => {
+        const cmd = token.startsWith('-')
+          ? undefined
+          : currentCmd.registeredCommands[token];
+        return cmd?.configuration ? cmd : undefined;
+      };
+
+      // A clone of `parser` for a non-strict, unvalidated discovery parse.
+      const discoveryParser = (
+        parser: ArgvParser<any>,
+        unmatchedParser: ParserOptions<any>['unmatchedParser'] = () => false,
+        lenient = isCompletionRequest,
+        normalize = true,
+        recordUnmatchedOrigins = true
+      ) =>
+        parser.clone({
+          ...parser.options,
+          unmatchedParser,
+          strict: false,
+          validate: false,
+          lenient,
+          normalize,
+          recordUnmatchedOrigins,
+        });
+
+      // A clone of `parser` for a side read that must not replace the
+      // short-flag group origins this level's own read recorded.
+      const sideParser = (parser: ArgvParser<any>, lenient: boolean) =>
+        discoveryParser(parser, () => false, lenient, true, false);
+
+      // Whether `currentArgs` names a command registered on `currentCmd`.
+      const namesCommand = () => {
+        let found = false;
+        discoveryParser(
+          activeParser,
+          (arg) => (found ||= !!commandFor(arg)),
+          true
+        ).parse(currentArgs, detach(mergedArgs));
+        return found;
+      };
+
+      // Parses this level's tokens with `parser`, seeded with `seed`, and
+      // stops at the first command. The unmatchedParser intercepts the
+      // command token before positional matching can greedily consume it,
+      // and takes every token after it. Those tokens go to the command's
+      // level unparsed, so the command, or a filtering command below it,
+      // reads them with its own options.
+      //
+      // The tokens after the command are also read here with the options
+      // the command inherits, so this level's middleware and init hooks see
+      // them. Both reads leave out env, config and default values, and
+      // `filler` adds them once both are done, so the result matches a
+      // single parse of the whole argv. Parent positionals the second read
+      // fills come back in `pending`, because the command's level reads
+      // their tokens again.
+      const parseLevel = (
+        parser: ArgvParser<any>,
+        seed: Record<string, unknown>,
+        filler: ArgvParser<any> = parser
+      ) => {
+        let discovered: string | undefined;
+        let rest: string[] = [];
+        const own = discoveryParser(
+          parser,
+          (arg, tokens) => {
+            if (discovered) {
+              return false;
+            }
+            // An unknown flag takes the plain tokens after it as values. A
+            // command among them still ends this level, so the tokens after
+            // it reach the command unparsed.
+            if (arg.startsWith('-')) {
+              const end = tokens.findIndex((token) => token.startsWith('-'));
+              const index = tokens
+                .slice(0, end === -1 ? undefined : end)
+                .findIndex((token) => !!commandFor(token));
+              if (index !== -1) {
+                discovered = tokens[index];
+                rest = tokens.splice(index).slice(1);
+              }
+              return false;
+            }
+            if (!commandFor(arg)) {
+              return false;
+            }
+            discovered = arg;
+            rest = tokens.splice(0);
+            return true;
+          },
+          isCompletionRequest,
+          false
+        ).parse(currentArgs, seed) as Record<string, any>;
+        const cmd = discovered
+          ? currentCmd.registeredCommands[discovered]
+          : undefined;
+        const inherited = cmd
+          ? Object.keys(parser.configuredOptions).filter((key) =>
+              cmd.inherits(key)
+            )
+          : [];
+        const read = cmd
+          ? (discoveryParser(
+              parser.pick(inherited),
+              () => false,
+              true,
+              false,
+              false
+            ).parse(rest, own) as Record<string, any>)
+          : own;
+        const parsed: Record<string, any> = {
+          ...sideParser(filler, isCompletionRequest).parse([], read),
+          unmatched: own.unmatched,
+        };
+        const pending = new Set<string>(
+          inherited.filter(
+            (key) =>
+              parser.configuredOptions[key]?.positional &&
+              own[key] === undefined &&
+              parsed[key] !== undefined
+          )
+        );
+        return { parsed, discovered, rest, pending };
+      };
+
+      // Values in `mergedArgs` for parent positionals that a level filled
+      // from a default or from tokens after its command, as the level
+      // parsed them. The next level reads those tokens again, and its values
+      // replace these unless middleware has changed them. A positional the
+      // next level leaves unset is cleared, because its token was a command.
+      let provisional = new Map<string, unknown>();
+
+      // A copy of `value` that a later in-place change to it can't reach.
+      const snapshot = (value: unknown) =>
+        Array.isArray(value) ? [...value] : value;
+
+      // Whether `value` still holds what `snap` recorded.
+      const unchanged = (value: unknown, snap: unknown) =>
+        Array.isArray(value) && Array.isArray(snap)
+          ? value.length === snap.length &&
+            value.every((item, i) => item === snap[i])
+          : value === snap;
+
       while (true) {
         // Non-strict parse to get current arg values for init hooks.
         // Seeded with mergedArgs so required options parsed at earlier
         // levels satisfy validation.
-        // The unmatchedParser intercepts subcommand tokens before
-        // positional matching can greedily consume them.
-        let discoveredCommand: string | null = null;
-        const parsed = this.parser
-          .clone({
-            ...this.parser.options,
-            unmatchedParser: (arg) => {
-              if (!discoveredCommand && !arg.startsWith('-')) {
-                const cmd = currentCmd.registeredCommands[arg];
-                if (cmd && cmd.configuration) {
-                  discoveredCommand = arg;
-                  return true;
-                }
-              }
-              return false;
-            },
-            strict: false,
-            validate: false,
-            lenient: isCompletionRequest,
-          })
-          .parse(currentArgs, mergedArgs) as any;
+        // A filtering $0 default runs when no command is named, and then
+        // it owns this level's tokens. This level's own env, config and
+        // default values still reach its middleware and init hooks, and
+        // entering the default filters them out.
+        const defaultCmd = currentCmd.builderIsFrom$0Alias
+          ? currentCmd.registeredCommands['$0']
+          : undefined;
+        const levelParser =
+          defaultCmd?.filtersInheritance() && !namesCommand()
+            ? activeParser.pick(
+                Object.keys(activeParser.configuredOptions).filter((key) =>
+                  defaultCmd.inherits(key)
+                )
+              )
+            : activeParser;
+        // Provisional values stay out of the seed, so this level fills
+        // those positionals from its own tokens.
+        const seed = detach(
+          Object.fromEntries(
+            Object.entries(mergedArgs).filter(([key]) => !provisional.has(key))
+          )
+        );
+        let { parsed, discovered, rest, pending } = parseLevel(
+          levelParser,
+          seed,
+          activeParser
+        );
 
         mergeNew(mergedArgs, parsed);
+        for (const [key, snap] of provisional) {
+          if (!unchanged(mergedArgs[key], snap)) {
+            continue;
+          }
+          if (parsed[key] === undefined) {
+            delete mergedArgs[key];
+          } else {
+            mergedArgs[key] = parsed[key];
+          }
+        }
+        const beforeMiddleware = Object.fromEntries(
+          Object.entries(mergedArgs).map(([key, value]) => [
+            key,
+            snapshot(value),
+          ])
+        );
 
         // Run middleware for this command level before init hooks,
         // so init hooks can see middleware-transformed args.
@@ -1530,64 +1947,71 @@ export class InternalCLI<
           await hook(currentCmd as any, mergedArgs);
         }
 
-        // Build the next command if one was discovered during parsing
-        // (i.e., subcommand token intercepted before positional matching)
-        let nextCmd: AnyInternalCLI | null = null;
-        if (discoveredCommand) {
-          const cmd = currentCmd.registeredCommands[discoveredCommand];
-          cmd.parser = this.parser;
-          cmd.configuration?.builder?.(cmd as any);
-          this.commandChain.push(discoveredCommand);
-          nextCmd = cmd;
+        // Init hooks may register commands the parse couldn't intercept.
+        // Parse the level again when one turns up, so the tokens after it
+        // reach its level unparsed.
+        if (
+          !discovered &&
+          (parsed.unmatched as string[]).some((token) => !!commandFor(token))
+        ) {
+          ({ parsed, discovered, rest, pending } = parseLevel(
+            activeParser,
+            seed
+          ));
+          mergeNew(mergedArgs, parsed);
+        }
+        provisional = new Map(
+          [...pending]
+            .filter((key) => key in mergedArgs)
+            .map((key) => [
+              key,
+              key in beforeMiddleware
+                ? beforeMiddleware[key]
+                : snapshot(mergedArgs[key]),
+            ])
+        );
+
+        let nextArgs: string[] = [...(parsed.unmatched ?? []), ...rest];
+        let nextKey = discovered;
+        if (!nextKey) {
+          // A command registered by an init hook that the parse didn't
+          // intercept, such as one written after a flag's values.
+          const index = nextArgs.findIndex((token) => !!commandFor(token));
+          if (index !== -1) {
+            nextKey = nextArgs[index];
+            nextArgs = nextArgs.filter((_, i) => i !== index);
+          }
+        }
+
+        if (nextKey) {
+          const nextCmd = currentCmd.registeredCommands[nextKey];
+          applyInheritance(nextCmd);
+          nextCmd.parser = activeParser;
+          nextCmd.configuration?.builder?.(nextCmd as any);
+          this.commandChain.push(nextKey);
           // An explicit subcommand was found — the $0 default path
           // won't be taken, so clear the deferred builder flag.
-          this.builderIsFrom$0Alias = false;
+          currentCmd.builderIsFrom$0Alias = false;
+          currentArgs = nextArgs;
+          currentCmd = nextCmd;
+          continue;
         }
 
-        // Scan unmatched tokens for commands that may have been registered
-        // dynamically by init hooks (these weren't in registeredCommands
-        // during parse, so the unmatchedParser couldn't intercept them).
-        const unmatched: string[] = parsed.unmatched ?? [];
-        const remainingArgs: string[] = [];
-
-        if (!nextCmd) {
-          for (const token of unmatched) {
-            if (!nextCmd && !token.startsWith('-')) {
-              const cmd = currentCmd.registeredCommands[token];
-              if (cmd && cmd.configuration) {
-                cmd.parser = this.parser;
-                cmd.configuration.builder?.(cmd as any);
-                this.commandChain.push(token);
-                nextCmd = cmd;
-                this.builderIsFrom$0Alias = false;
-                continue;
-              }
-            }
-            remainingArgs.push(token);
-          }
-        }
-
-        if (!nextCmd) {
-          // No explicit subcommand was found. If a $0 alias replaced
-          // the root builder, run it now so its options (e.g. positionals)
-          // get registered before the final parse.
-          if (this.builderIsFrom$0Alias) {
-            this.builderIsFrom$0Alias = false; // only run once
-            this.configuration?.builder?.(this as any);
-            // Re-run the loop iteration so the newly registered options
-            // participate in parsing.
-            currentArgs = unmatched;
-            continue;
-          }
-          currentArgs = unmatched;
+        currentArgs = nextArgs;
+        if (!currentCmd.builderIsFrom$0Alias) {
           break;
         }
-        // If command found during parse, all unmatched are remaining args.
-        // If command found in post-init scan, use filtered remaining args.
-        currentArgs = discoveredCommand ? unmatched : remainingArgs;
-        currentCmd = nextCmd;
+        // No explicit subcommand was found, so the $0 command runs. Its
+        // builder replaced this level's builder; run it now so its options
+        // (e.g. positionals) get registered, then re-run the loop
+        // iteration so they participate in parsing.
+        currentCmd.builderIsFrom$0Alias = false; // only run once
+        if (defaultCmd) {
+          applyInheritance(defaultCmd);
+        }
+        currentCmd.parser = activeParser;
+        currentCmd.configuration?.builder?.(currentCmd as any);
       }
-
       // All builders and init hooks have run. The parser now has
       // all options registered.
 
@@ -1638,11 +2062,11 @@ export class InternalCLI<
 
       if (allPromptProviders.length > 0 || allPromptConfigs.size > 0) {
         const promptedValues = await resolvePrompts({
-          configuredOptions: this.parser.configuredOptions as Record<
+          configuredOptions: activeParser.configuredOptions as Record<
             string,
             any
           >,
-          configuredImplies: this.parser.configuredImplies,
+          configuredImplies: activeParser.configuredImplies,
           promptConfigs: allPromptConfigs,
           providers: allPromptProviders,
           currentArgs: mergedArgs,
@@ -1657,9 +2081,9 @@ export class InternalCLI<
       }
 
       try {
-        argv = this.parser
+        argv = activeParser
           .clone({
-            ...this.parser.options,
+            ...activeParser.options,
             unmatchedParser: () => false,
           })
           .parse(currentArgs, mergedArgs) as any;
@@ -1712,6 +2136,28 @@ export class InternalCLI<
 
   getParser() {
     return this.parser.asReadonly();
+  }
+
+  /**
+   * Whether this command sets `inherits` or `excludes`.
+   */
+  private filtersInheritance(): boolean {
+    return (
+      this._configuration?.inherits !== undefined ||
+      this._configuration?.excludes !== undefined
+    );
+  }
+
+  /**
+   * Whether this command inherits the parent option or arg named `key`.
+   */
+  private inherits(key: string): boolean {
+    if (ALWAYS_INHERITED.has(key)) return true;
+    const { inherits, excludes } = this._configuration ?? {};
+    if (inherits !== undefined) {
+      return inherits !== false && inherits.includes(key);
+    }
+    return !excludes?.includes(key);
   }
 
   getSubcommands() {

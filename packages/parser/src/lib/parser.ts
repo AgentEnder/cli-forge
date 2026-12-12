@@ -202,6 +202,21 @@ export type ParserOptions<T extends ParsedArgs = ParsedArgs> = {
    * the argv is intentionally incomplete.
    */
   lenient?: boolean;
+
+  /**
+   * When set to false, and `validate` is false, the parse result holds only
+   * what the tokens and `alreadyParsed` set: no env vars, config values or
+   * defaults are filled in. Pass that result as `alreadyParsed` to a later
+   * parse to continue reading the same argv. Defaults to true.
+   */
+  normalize?: boolean;
+
+  /**
+   * When set to false, a parse leaves the short-flag group origins it shares
+   * with related parsers as they were, so a side read of part of the argv
+   * doesn't replace what the main read recorded. Defaults to true.
+   */
+  recordUnmatchedOrigins?: boolean;
 };
 
 export interface ReadonlyArgvParser<TArgs extends ParsedArgs> {
@@ -315,6 +330,8 @@ export class ArgvParser<
       stripDashed: true,
       validate: true,
       lenient: false,
+      normalize: true,
+      recordUnmatchedOrigins: true,
       ...options,
     } as Required<ParserOptions<TArgs>>;
     this.parserMap = {
@@ -758,7 +775,10 @@ export class ArgvParser<
     // Cleared up front, and refilled once the loop finishes, so a parse that
     // throws part way through leaves nothing stale behind. Mutated in place
     // because parsers cloned from this one share the array.
-    this.shortFlagGroupOrigins.length = 0;
+    const recordOrigins = this.options.recordUnmatchedOrigins !== false;
+    if (recordOrigins) {
+      this.shortFlagGroupOrigins.length = 0;
+    }
     const pushUnmatched = (value: string, origin?: UnmatchedOrigin) => {
       if (!origin) {
         const carried = carriedOrigins.findIndex((o) => o.value === value);
@@ -940,13 +960,17 @@ export class ArgvParser<
     }
 
     for (const origin of unmatchedOrigins) {
-      if (origin) {
+      if (origin && recordOrigins) {
         this.shortFlagGroupOrigins.push(origin);
       }
     }
 
     if (this.options.validate === false) {
-      return this.normalizeOptions(result) as TArgs;
+      return (
+        this.options.normalize === false
+          ? result
+          : this.normalizeOptions(result)
+      ) as TArgs;
     }
     return this.validateAndNormalizeResults(
       result,
@@ -1314,6 +1338,71 @@ export class ArgvParser<
     return clone;
   }
 
+  /**
+   * Creates a new parser that holds only the listed options. The original
+   * parser is left unchanged.
+   * @param keys The options to keep.
+   * @returns A new parser with only the listed options registered.
+   *
+   * @example
+   * ```ts
+   * parser()
+   *   .option('verbose', { type: 'boolean' })
+   *   .option('logFile', { type: 'string' })
+   *   .pick(['verbose']); // only `verbose` is registered
+   * ```
+   */
+  pick<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
+    keys: readonly K[]
+  ): ArgvParser<ParsedArgs & Pick<TArgs, K>> {
+    const kept = new Set<PropertyKey>(keys);
+    return this.cloneWithOptions((key) => kept.has(key));
+  }
+
+  /**
+   * Creates a new parser that holds every option except the listed ones. The
+   * original parser is left unchanged.
+   * @param keys The options to drop.
+   * @returns A new parser without the listed options.
+   *
+   * @example
+   * ```ts
+   * parser()
+   *   .option('verbose', { type: 'boolean' })
+   *   .option('logFile', { type: 'string' })
+   *   .omit(['logFile']); // only `verbose` is registered
+   * ```
+   */
+  omit<K extends Exclude<keyof TArgs, keyof ParsedArgs>>(
+    keys: readonly K[]
+  ): ArgvParser<ParsedArgs & Omit<TArgs, K>> {
+    const dropped = new Set<PropertyKey>(keys);
+    return this.cloneWithOptions((key) => !dropped.has(key));
+  }
+
+  /**
+   * Clones the parser, keeping only options that pass `keep`. Conflicts and
+   * implications that name a dropped option go with it.
+   */
+  private cloneWithOptions(keep: (key: string) => boolean): ArgvParser<any> {
+    const clone = this.clone();
+    clone.configuredOptions = Object.fromEntries(
+      Object.entries(this.configuredOptions).filter(([key]) => keep(key))
+    ) as typeof clone.configuredOptions;
+    clone.configuredPositionals = this.configuredPositionals.filter((p) =>
+      keep(p.key)
+    );
+    clone.configuredConflicts = filterOptionRelations(
+      this.configuredConflicts,
+      keep
+    );
+    clone.configuredImplies = filterOptionRelations(
+      this.configuredImplies,
+      keep
+    );
+    return clone;
+  }
+
   asReadonly(): ReadonlyArgvParser<TArgs> {
     return this;
   }
@@ -1531,6 +1620,25 @@ export class UnknownOptionError extends UnknownArgumentError {
       this.message = `Unknown argument: ${input} (in ${token})`;
     }
   }
+}
+
+/**
+ * Copies a conflicts or implies map, keeping only options that pass `keep`
+ * on both sides of each relation.
+ */
+function filterOptionRelations(
+  relations: Record<string, Set<string>>,
+  keep: (key: string) => boolean
+): Record<string, Set<string>> {
+  const result: Record<string, Set<string>> = {};
+  for (const [key, related] of Object.entries(relations)) {
+    if (!keep(key)) continue;
+    const kept = new Set([...related].filter(keep));
+    if (kept.size > 0) {
+      result[key] = kept;
+    }
+  }
+  return result;
 }
 
 /**

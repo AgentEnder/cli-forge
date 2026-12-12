@@ -2789,6 +2789,768 @@ describe('cliForge', () => {
       expect(getOutput()).not.toContain('--version');
     });
   });
+
+  describe('parent values given after a subcommand', () => {
+    it('replaces an array default instead of appending to it', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('tags', { type: 'array', items: 'string', default: ['d'] })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--tags', 'a', '--tags', 'b']);
+      expect(handlerArgs).toEqual({ tags: ['a', 'b'], unmatched: [] });
+    });
+
+    it('reads an array inside an object once at each depth', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = () =>
+        cli('app')
+          .option('obj', {
+            type: 'object',
+            properties: { tags: { type: 'array', items: 'string' } },
+          })
+          .command('sub', {
+            builder: (sub) =>
+              sub.command('deep', {
+                handler: (args) => {
+                  results.push(args);
+                },
+              }),
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app().forge(['sub', '--obj.tags', 'x']);
+      await app().forge(['sub', 'deep', '--obj.tags', 'x']);
+      expect(results).toEqual([
+        { obj: { tags: ['x'] }, unmatched: [] },
+        { obj: { tags: ['x'] }, unmatched: [] },
+      ]);
+    });
+
+    it('keeps a parent middleware change to an object property', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('obj', {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+        })
+        .middleware((args) => {
+          if (args.obj?.name) {
+            args.obj.name = args.obj.name.toUpperCase();
+          }
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--obj.name', 'x']);
+      expect(handlerArgs).toEqual({ obj: { name: 'X' }, unmatched: [] });
+    });
+
+    it('passes a self-referencing middleware value to a subcommand', async () => {
+      let handlerArgs: Record<string, any> = {};
+      await cli('app')
+        .middleware(() => {
+          const ctx: Record<string, unknown> = { name: 'c' };
+          ctx['self'] = ctx;
+          return { ctx };
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub']);
+      expect(handlerArgs['ctx'].self).toBe(handlerArgs['ctx']);
+    });
+
+    it('skips a default factory when the value follows the subcommand', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', {
+          type: 'string',
+          default: {
+            factory: () => {
+              throw new Error('missing config');
+            },
+            description: 'from config',
+          },
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--token', 'provided']);
+      expect(handlerArgs).toEqual({ token: 'provided', unmatched: [] });
+    });
+
+    it('replaces an object default instead of merging into it', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('obj', {
+          type: 'object',
+          properties: { a: { type: 'string' }, b: { type: 'string' } },
+          default: { a: 'da' },
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', '--obj.b', 'x']);
+      expect(handlerArgs).toEqual({ obj: { b: 'x' }, unmatched: [] });
+    });
+
+    it('keeps a value after the subcommand that equals the default', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('name', { type: 'string', default: 'def' })
+        .option('flag', { type: 'boolean', default: false })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--name', 'x', '--flag', 'sub', '--name', 'def', '--no-flag']);
+      expect(handlerArgs).toEqual({
+        name: 'def',
+        flag: false,
+        unmatched: [],
+      });
+    });
+
+    it('joins array values given before and after the subcommand', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('tags', { type: 'array', items: 'string', default: ['d'] })
+        .option('other', { type: 'string' })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--tags', 'x', '--other', '1', 'sub', '--tags', 'd']);
+      expect(handlerArgs).toEqual({
+        tags: ['x', 'd'],
+        other: '1',
+        unmatched: [],
+      });
+    });
+
+    it('keeps a middleware change to a root positional', async () => {
+      const results: unknown[] = [];
+      const app = () =>
+        cli('app')
+          .positional('target', { type: 'string', default: 'pd' })
+          .middleware((args) => ({ ...args, target: `MW-${args.target}` }))
+          .command('sub', {
+            handler: (args) => {
+              results.push(args.target);
+            },
+          });
+      await app().forge(['sub']);
+      await app().forge(['sub', 'foo']);
+      expect(results).toEqual(['MW-pd', 'MW-foo']);
+    });
+
+    it('keeps an in-place middleware change to a root array positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('files', { type: 'array', items: 'string' })
+        .middleware((args) => {
+          args.files?.push('MW');
+        })
+        .command('sub', {
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', 'x', 'y']);
+      expect(handlerArgs).toEqual({ files: ['x', 'y', 'MW'], unmatched: [] });
+    });
+
+    it('does not fill a root positional with a nested command name', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('target', { type: 'string' })
+        .command('one', {
+          builder: (cmd) =>
+            cmd.command('two', {
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['one', 'two']);
+      expect(handlerArgs).toEqual({ unmatched: [] });
+    });
+
+    it('fills a defaulted root positional before the subcommand positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      let rootSaw: unknown;
+      await cli('app')
+        .positional('target', { type: 'string', default: 'def' })
+        .init((_, args) => {
+          rootSaw = args.target;
+        })
+        .command('sub', {
+          builder: (cmd) => cmd.positional('p', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['sub', 'a', 'b']);
+      expect(handlerArgs).toEqual({ target: 'a', p: 'b', unmatched: [] });
+      expect(rootSaw).toBe('a');
+    });
+
+    it('does not reuse a root positional for a command registered in an init hook', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('target', { type: 'string' })
+        .init((app) => {
+          app.command('dyn', {
+            builder: (cmd) => cmd.positional('p', { type: 'string' }),
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .forge(['t', 'dyn', 'q']);
+      expect(handlerArgs).toEqual({ target: 't', p: 'q', unmatched: [] });
+    });
+
+    it('names the group of an unknown short flag given before the subcommand', async () => {
+      const mock = mockConsoleLog();
+      try {
+        await cli('app')
+          .strict()
+          .option('v', { type: 'boolean' })
+          .command('sub', {
+            handler: () => {
+              // noop
+            },
+          })
+          .forge(['-vz', 'sub']);
+      } catch {
+        // Expected to throw
+      }
+      expect(mock.getOutput()).toContain('Unknown argument: -z (in -vz)');
+      mock.restore();
+    });
+  });
+
+  describe('inherited options', () => {
+    function parentCli() {
+      return cli('app')
+        .option('verbose', { type: 'boolean' })
+        .option('logFile', { type: 'string' })
+        .option('dryRun', { type: 'boolean' });
+    }
+
+    it('inherits only the options listed in `inherits`', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          inherits: ['verbose'],
+          builder: (cmd) => cmd.option('port', { type: 'number' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--logFile', 'a.log', '--verbose', 'serve', '--port', '1']);
+      expect(handlerArgs).toEqual({ verbose: true, port: 1, unmatched: [] });
+    });
+
+    it('inherits everything except the options listed in `excludes`', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--logFile', 'a.log', '--dryRun', 'serve']);
+      expect(handlerArgs).toEqual({ dryRun: true, unmatched: [] });
+    });
+
+    it('treats an excluded option given after the subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('treats an excluded option with no value after the subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--logFile']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile'] });
+    });
+
+    it('parses an option the subcommand redefines with its own definition', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('mode', { type: 'string' })
+        .command('run', {
+          inherits: false,
+          builder: (cmd) => cmd.option('mode', { type: 'boolean' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['run', '--mode']);
+      expect(handlerArgs).toEqual({ mode: true, unmatched: [] });
+    });
+
+    it('keeps the value of a short-flag group that names an excluded option', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('x', { type: 'boolean' })
+        .option('a', { type: 'string' })
+        .command('run', {
+          excludes: ['x'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['run', '-xa', 'value']);
+      expect(handlerArgs).toEqual({ a: 'value', unmatched: ['-x'] });
+    });
+
+    it('filters inheritance for a command registered directly as $0', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('$0', {
+          inherits: false,
+          builder: (cmd) => cmd.option('port', { type: 'number' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['--port', '1']);
+      expect(handlerArgs).toEqual({ port: 1, unmatched: [] });
+    });
+
+    it('prefers an inherited option given after the subcommand over its default', async () => {
+      let port: unknown;
+      await cli('app')
+        .option('port', { type: 'number', default: 80 })
+        .command('serve', {
+          inherits: ['port'],
+          handler: (args) => {
+            port = args.port;
+          },
+        })
+        .forge(['serve', '--port', '3000']);
+      expect(port).toBe(3000);
+    });
+
+    it('lets parent middleware see inherited options given after the subcommand', async () => {
+      let seen: unknown;
+      await parentCli()
+        .middleware((args) => {
+          seen = args.verbose;
+        })
+        .command('serve', {
+          inherits: ['verbose'],
+          handler: () => {
+            // Not needed.
+          },
+        })
+        .forge(['serve', '--verbose']);
+      expect(seen).toBe(true);
+    });
+
+    it('treats an option excluded by a nested subcommand as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('group', {
+          builder: (cmd) =>
+            cmd.command('run', {
+              inherits: false,
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['group', 'run', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('treats an option excluded by a command registered in an init hook as unknown', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .init((app) => {
+          app.command('run', {
+            inherits: false,
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .forge(['run', '--logFile', 'a.log']);
+      expect(handlerArgs).toEqual({ unmatched: ['--logFile', 'a.log'] });
+    });
+
+    it('filters inheritance for a command run as the $0 default', async () => {
+      const keys: string[][] = [];
+      const app = () =>
+        cli('app')
+          .option('token', { type: 'string', required: true })
+          .command('serve', {
+            inherits: false,
+            alias: ['$0'],
+            handler: (args) => {
+              keys.push(Object.keys(args));
+            },
+          });
+      await app().forge([]);
+      await app().forge(['--token', 'secret']);
+      expect(keys).toEqual([['unmatched'], ['unmatched']]);
+    });
+
+    it('drops keys added by parent middleware when invoked through the SDK', async () => {
+      const app = cli('app')
+        .middleware((args) => ({ ...args, timestamp: 1 }))
+        .command('run', {
+          inherits: false,
+          handler: (args) => ({ keys: Object.keys(args) }),
+        });
+      expect((await app.sdk().run({})).keys).toEqual(['unmatched']);
+    });
+
+    it('keeps a parent positional the subcommand excludes from taking its values', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('file', { type: 'string' })
+        .command('serve', {
+          inherits: false,
+          builder: (cmd) => cmd.positional('target', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', 'tgt']);
+      expect(handlerArgs).toEqual({ target: 'tgt', unmatched: [] });
+    });
+
+    it('keeps an excluded parent positional from taking values of the $0 default', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = () =>
+        cli('app')
+          .positional('file', { type: 'string' })
+          .command('serve', {
+            inherits: false,
+            alias: ['$0'],
+            builder: (cmd) => cmd.positional('target', { type: 'string' }),
+            handler: (args) => {
+              results.push(args);
+            },
+          })
+          .command('other', {
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app().forge(['tgt']);
+      await app().forge(['x', 'other']);
+      expect(results).toEqual([
+        { target: 'tgt', unmatched: [] },
+        { file: 'x', unmatched: [] },
+      ]);
+    });
+
+    it('finds a command registered in an init hook when a filtering command is the $0 default', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .init((app) => {
+          app.command('dyn', {
+            builder: (cmd) => cmd.positional('name', { type: 'string' }),
+            handler: (args) => {
+              handlerArgs = args;
+            },
+          });
+        })
+        .command('serve', {
+          inherits: false,
+          alias: ['$0'],
+          builder: (cmd) => cmd.option('port', { type: 'number', default: 1 }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['dyn', '--verbose', 'n']);
+      expect(handlerArgs).toEqual({ verbose: true, name: 'n', unmatched: [] });
+    });
+
+    it('fills an inherited parent positional before the subcommand positional', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .positional('file', { type: 'string' })
+        .command('serve', {
+          inherits: ['file'],
+          builder: (cmd) => cmd.positional('target', { type: 'string' }),
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', 'a', 'b']);
+      expect(handlerArgs).toEqual({ file: 'a', target: 'b', unmatched: [] });
+    });
+
+    it('does not enforce a required parent option the subcommand does not inherit', async () => {
+      let ran = false;
+      await cli('app')
+        .option('token', { type: 'string', required: true })
+        .command('serve', {
+          inherits: false,
+          handler: () => {
+            ran = true;
+          },
+        })
+        .forge(['serve']);
+      expect(ran).toBe(true);
+    });
+
+    it('lets nested subcommands inherit from the filtered set', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command('serve', {
+          excludes: ['logFile'],
+          builder: (cmd) =>
+            cmd.command('dev', {
+              inherits: ['verbose'],
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['--verbose', '--dryRun', 'serve', 'dev']);
+      expect(handlerArgs).toEqual({ verbose: true, unmatched: [] });
+    });
+
+    it('leaves the parent parser untouched', async () => {
+      const app = parentCli().command('serve', {
+        inherits: false,
+        handler: () => {
+          // No side effect needed.
+        },
+      });
+      await app.forge(['serve']);
+      expect(
+        Object.keys(
+          (app as unknown as InternalCLI).getParser().configuredOptions
+        )
+      ).toEqual(['help', 'version', 'verbose', 'logFile', 'dryRun']);
+    });
+
+    it('leaves the root parser untouched after running a filtering $0 default', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = parentCli()
+        .command('serve', {
+          handler: (args) => {
+            results.push({ serve: args });
+          },
+        })
+        .command('def', {
+          alias: ['$0'],
+          excludes: ['verbose'],
+          handler: (args) => {
+            results.push({ def: args });
+          },
+        });
+      await app.forge(['--logFile', 'a']);
+      await app.forge(['--verbose', 'serve']);
+      expect(results).toEqual([
+        { def: { logFile: 'a', unmatched: [] } },
+        { serve: { verbose: true, unmatched: [] } },
+      ]);
+      expect(
+        Object.keys(
+          (app as unknown as InternalCLI).getParser().configuredOptions
+        )
+      ).toEqual(['help', 'version', 'verbose', 'logFile', 'dryRun']);
+    });
+
+    it('shows only inherited options in subcommand help', async () => {
+      const { getOutput } = mockConsoleLog();
+      await parentCli()
+        .group('Logging', ['logFile', 'verbose'])
+        .command('serve', {
+          inherits: false,
+          builder: (cmd) =>
+            cmd.option('port', { type: 'number', group: 'Server' }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['serve', '--help']);
+      expect(getOutput()).toMatchInlineSnapshot(`
+        "Usage: app serve
+
+        Options:
+          --help, -h - Show help for the current command  
+          --version  - Show the version number for the CLI
+
+        Server:
+          --port"
+      `);
+    });
+
+    it('runs the builder of a `$0` default registered below the root', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .command('group', {
+          builder: (group) =>
+            group.command('run', {
+              alias: ['$0'],
+              builder: (run) => run.positional('file', { type: 'string' }),
+              handler: (args) => {
+                handlerArgs = args;
+              },
+            }),
+        })
+        .forge(['group', 'f.txt']);
+      expect(handlerArgs).toEqual({ file: 'f.txt', unmatched: [] });
+    });
+
+    it('filters for a `$0` default registered below the root', async () => {
+      const results: Record<string, unknown>[] = [];
+      const record = (args: Record<string, unknown>) => {
+        results.push(args);
+      };
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('group', {
+          builder: (group) =>
+            group.command('$0', { inherits: false, handler: record }),
+        })
+        .forge(['group']);
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .command('group', {
+          builder: (group) =>
+            group.command('run', {
+              alias: ['$0'],
+              inherits: false,
+              handler: record,
+            }),
+        })
+        .forge(['group']);
+      expect(results).toEqual([{ unmatched: [] }, { unmatched: [] }]);
+    });
+
+    it('gives root middleware its values before a filtering default runs', async () => {
+      const seen: unknown[] = [];
+      let handlerArgs: Record<string, unknown> = {};
+      await cli('app')
+        .option('token', { type: 'string', default: 'secret' })
+        .middleware((args) => {
+          seen.push(args.token);
+        })
+        .command('run', {
+          alias: ['$0'],
+          inherits: false,
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge([]);
+      expect(seen).toEqual(['secret']);
+      expect(handlerArgs).toEqual({ unmatched: [] });
+    });
+
+    it('gives the tokens after a command to it when a child flag comes first', async () => {
+      const results: Record<string, unknown>[] = [];
+      const app = (inherits?: false) =>
+        cli('app')
+          .option('secret', { type: 'string' })
+          .command('run', {
+            inherits,
+            builder: (run) => run.option('port', { type: 'number' }),
+            handler: (args) => {
+              results.push(args);
+            },
+          });
+      await app(false).forge(['--port', '80', 'run', '--secret', 'x']);
+      await app().forge(['--port', '80', 'run', '--secret', 'x']);
+      expect(results).toEqual([
+        { port: 80, unmatched: ['--secret', 'x'] },
+        { port: 80, secret: 'x', unmatched: [] },
+      ]);
+    });
+
+    it('gives a help callback the options of a filtered command', async () => {
+      const { getOutput } = mockConsoleLog();
+      await cli('app')
+        .option('secret', { type: 'string' })
+        .help(({ options }) => options.map((option) => option.key).join(','))
+        .command('run', {
+          inherits: false,
+          builder: (run) => run.option('port', { type: 'number' }),
+          handler: () => {
+            // Not invoked.
+          },
+        })
+        .forge(['run', '--help']);
+      expect(getOutput()).toBe('help,version,port');
+    });
+
+    it('filters a command given as a config object', async () => {
+      let handlerArgs: Record<string, unknown> = {};
+      await parentCli()
+        .command({
+          name: 'serve',
+          inherits: ['verbose'],
+          handler: (args) => {
+            handlerArgs = args;
+          },
+        })
+        .forge(['serve', '--verbose', '--dry-run']);
+      expect(handlerArgs).toEqual({
+        verbose: true,
+        unmatched: ['--dry-run'],
+      });
+    });
+
+    it('rejects `inherits` and `excludes` on the same command', () => {
+      expect(() =>
+        parentCli().command('serve', {
+          inherits: ['verbose'],
+          excludes: ['logFile'],
+          handler: () => {
+            // Not invoked.
+          },
+        } as never)
+      ).toThrowErrorMatchingInlineSnapshot(
+        `[Error: Command 'serve' sets both \`inherits\` and \`excludes\`. Use one or the other.]`
+      );
+    });
+  });
 });
 
 describe('conflicts and implies with boolean options', () => {

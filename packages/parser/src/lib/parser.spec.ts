@@ -1442,6 +1442,89 @@ describe('parser', () => {
   });
 });
 
+describe('normalize: false', () => {
+  const base = () =>
+    parser({ validate: false, normalize: false })
+      .option('name', { type: 'string', default: 'def' })
+      .option('tags', { type: 'array', items: 'string', default: ['d'] });
+
+  it('leaves out defaults the tokens do not set', () => {
+    expect(base().parse(['--tags', 'a'])).toEqual({
+      tags: ['a'],
+      unmatched: [],
+    });
+  });
+
+  it('continues an earlier parse when its result is passed back in', () => {
+    const first = base().parse(['--tags', 'a']);
+    const second = base()
+      .clone({ ...base().options, normalize: true })
+      .parse(['--tags', 'b'], first);
+    expect(second).toEqual({
+      name: 'def',
+      tags: ['a', 'b'],
+      unmatched: [],
+    });
+  });
+});
+
+describe('pick and omit', () => {
+  const base = () =>
+    parser()
+      .option('verbose', { type: 'boolean' })
+      .option('logFile', { type: 'string' })
+      .option('dryRun', { type: 'boolean' })
+      .positional('target', { type: 'string' });
+
+  it('pick keeps only the listed options', () => {
+    const picked = base().pick(['verbose', 'target']);
+    expect(Object.keys(picked.configuredOptions)).toEqual([
+      'verbose',
+      'target',
+    ]);
+    expect(picked.configuredPositionals.map((p) => p.key)).toEqual(['target']);
+    expect(picked.parse(['app', '--verbose', '--logFile', 'a.log'])).toEqual({
+      target: 'app',
+      verbose: true,
+      unmatched: ['--logFile', 'a.log'],
+    });
+  });
+
+  it('omit drops the listed options', () => {
+    const omitted = base().omit(['logFile', 'target']);
+    expect(Object.keys(omitted.configuredOptions)).toEqual([
+      'verbose',
+      'dryRun',
+    ]);
+    expect(omitted.configuredPositionals).toEqual([]);
+  });
+
+  it('returns a new parser and leaves the original untouched', () => {
+    const original = base();
+    const picked = original.pick(['verbose']);
+    picked.option('port', { type: 'number' });
+    expect(Object.keys(original.configuredOptions)).toEqual([
+      'verbose',
+      'logFile',
+      'dryRun',
+      'target',
+    ]);
+  });
+
+  it('drops conflicts and implications that name a removed option', () => {
+    const p = base()
+      .conflicts('verbose', 'logFile')
+      .conflicts('verbose', 'dryRun')
+      .implies('dryRun', 'logFile')
+      .omit(['logFile']);
+    expect(p.configuredConflicts).toEqual({
+      verbose: new Set(['dryRun']),
+      dryRun: new Set(['verbose']),
+    });
+    expect(p.configuredImplies).toEqual({});
+    expect(p.parse(['--dryRun'])).toEqual({ dryRun: true, unmatched: [] });
+  });
+});
 
 describe('oneOf options', () => {
   it('should parse string value for oneOf [string, boolean]', () => {
