@@ -2227,8 +2227,10 @@ export class InternalCLI<
         providerFactories: new Map(),
         handlerPhase: false,
         resolving: new Set(),
+        // A subcommand that narrows its inherited options parses with its
+        // own parser, and that parser holds the providers it registered.
         updateConfig: (valuesOrUpdater) =>
-          this.parser.updateConfig(valuesOrUpdater as any),
+          activeParser.updateConfig(valuesOrUpdater as any),
       };
 
       // Register providers into context

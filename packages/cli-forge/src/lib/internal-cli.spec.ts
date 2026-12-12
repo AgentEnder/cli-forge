@@ -11,6 +11,7 @@ import {
 } from '@cli-forge/parser';
 import { InternalCLI } from './internal-cli';
 import { cli, HandlerExecutionError } from './public-api';
+import type { CLI } from './public-api';
 import { getCommandContext } from './context';
 import { ConfigurationProviders } from './configuration-providers';
 import type { PromptProvider } from './prompt-types';
@@ -3834,6 +3835,35 @@ describe('cliForge', () => {
       expect(JSON.parse(fs.readFileSync('/root/app.config.json'))).toEqual({
         theme: 'dark',
         lang: 'fr',
+      });
+    });
+
+    it('writes to a config file that a narrowed subcommand registered', async () => {
+      fs.writeFileSync('/root/sub.json', JSON.stringify({ theme: 'light' }));
+      let seen: string | undefined;
+      const app = cli('app')
+        .option('verbose', { type: 'boolean' })
+        .command('sub', {
+          inherits: false,
+          builder: (cmd) =>
+            cmd
+              .option('theme', { type: 'string' })
+              .config(ConfigurationFiles.JsonFileConfigLoader, {
+                filename: 'sub.json',
+              }),
+          handler: async (args) => {
+            seen = args.theme;
+            await getCommandContext<
+              CLI<{ unmatched: string[]; theme?: string }>
+            >().updateConfig({ theme: 'dark' });
+          },
+        });
+
+      await app.forge(['sub']);
+
+      expect(seen).toBe('light');
+      expect(JSON.parse(fs.readFileSync('/root/sub.json'))).toEqual({
+        theme: 'dark',
       });
     });
 
