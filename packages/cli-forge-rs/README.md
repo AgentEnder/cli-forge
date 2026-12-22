@@ -65,6 +65,7 @@ Config files, middleware, prompts, shell completion, docs generation, `conflicts
 - The type of `args` has no name you can write. A function can return `Cli<impl Args>`, but its caller cannot read the fields the function added.
 - A command with more than about 120 options, counting inherited ones, needs `#![recursion_limit = "256"]` in your crate.
 - A list option reads values until the next flag, so `--files a serve` takes `serve` as a file. Put the subcommand first or use `--files=a,b`.
+- A list value that contains a comma is split, and quotes in it (including an apostrophe) group text and are removed. This also applies to positional lists, so put `--` before file names that may contain commas.
 - Arguments must be valid UTF-8, including paths.
 
 ## Development

@@ -78,6 +78,12 @@ fn names_accept_dashes_underscores_and_raw_identifiers() {
 }
 
 #[test]
+fn leading_underscores_are_not_part_of_the_name() {
+    let app = cli("app").option(arg!(_port: Option<u16>));
+    assert_eq!(run!(app, ["--port=80"], |a| a._port), ok("Some(80)"));
+}
+
+#[test]
 fn long_aliases_accept_dashes_and_underscores() {
     for alias in ["log_level", "log-level"] {
         for flag in ["--log_level=x", "--log-level=x", "--level=x"] {

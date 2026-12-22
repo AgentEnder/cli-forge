@@ -5,7 +5,11 @@
   "projectType": "library",
   "tags": [],
   "namedInputs": {
-    "rust": ["{projectRoot}/**/*", "sharedGlobals"]
+    "rust": [
+      "{projectRoot}/**/*",
+      "sharedGlobals",
+      { "runtime": "node -p process.platform+process.arch" }
+    ]
   },
   "targets": {
     "build": {

@@ -39,8 +39,9 @@ pub(crate) struct Spec {
 
 impl Spec {
     pub fn new(field: &str, kind: Kind) -> Self {
+        let name = field.trim_start_matches("r#").trim_start_matches('_');
         Self {
-            name: field.trim_start_matches("r#").replace('_', "-"),
+            name: name.replace('_', "-"),
             kind,
             aliases: Vec::new(),
             description: None,
