@@ -78,6 +78,36 @@ fn names_accept_dashes_underscores_and_raw_identifiers() {
 }
 
 #[test]
+fn long_aliases_accept_dashes_and_underscores() {
+    for alias in ["log_level", "log-level"] {
+        for flag in ["--log_level=x", "--log-level=x", "--level=x"] {
+            let app = cli("app").option(arg!(level: Option<String>).alias(alias));
+            assert_eq!(
+                run!(app, [flag], |a| &a.level),
+                ok(r#"Some("x")"#),
+                "{alias} {flag}"
+            );
+        }
+    }
+    let app = cli("app").option(arg!(blank: bool).alias("_"));
+    assert_eq!(run!(app, ["-_"], |a| a.blank), ok("true"));
+}
+
+#[test]
+#[should_panic(expected = "alias `-p` must be a name without leading dashes")]
+fn aliases_written_with_dashes_are_rejected() {
+    let _ = cli("app").option(arg!(port: u16).alias("-p"));
+}
+
+#[test]
+#[should_panic(expected = "`log-level` is already declared")]
+fn aliases_that_differ_only_in_spelling_collide() {
+    let _ = cli("app")
+        .option(arg!(log_level: Option<String>))
+        .option(arg!(level: Option<String>).alias("log_level"));
+}
+
+#[test]
 fn short_flag_groups() {
     let build = || {
         cli("app")

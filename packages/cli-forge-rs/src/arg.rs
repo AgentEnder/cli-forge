@@ -100,9 +100,23 @@ impl<F: crate::args::Field, T: 'static> Arg<F, T> {
     /// Adds another name for the option.
     ///
     /// A one-character alias is a short flag (`-p`) and can be grouped. A
-    /// longer alias is a long flag (`--prt`).
+    /// longer alias is a long flag (`--prt`), where dashes and underscores are
+    /// interchangeable.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name is empty, starts with a dash or contains `=`.
+    #[track_caller]
     pub fn alias(mut self, name: impl Into<String>) -> Self {
-        self.spec.aliases.push(name.into());
+        let mut name = name.into();
+        if name.chars().count() > 1 {
+            name = name.replace('_', "-");
+        }
+        assert!(
+            !name.is_empty() && !name.starts_with('-') && !name.contains('='),
+            "alias `{name}` must be a name without leading dashes or `=`"
+        );
+        self.spec.aliases.push(name);
         self
     }
 

@@ -63,6 +63,8 @@ Config files, middleware, prompts, shell completion, docs generation, `conflicts
 ## Known limits
 
 - The type of `args` has no name you can write. A function can return `Cli<impl Args>`, but its caller cannot read the fields the function added.
+- A command with more than about 120 options, counting inherited ones, needs `#![recursion_limit = "256"]` in your crate.
+- A list option reads values until the next flag, so `--files a serve` takes `serve` as a file. Put the subcommand first or use `--files=a,b`.
 - Arguments must be valid UTF-8, including paths.
 
 ## Development

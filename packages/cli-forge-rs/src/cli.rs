@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::io::{ErrorKind, Write as _};
 use std::marker::PhantomData;
 use std::process::ExitCode;
 
@@ -329,8 +330,10 @@ impl<A: Args> Cli<A> {
         match result {
             Ok(Outcome::Ran) => ExitCode::SUCCESS,
             Ok(Outcome::Help(text) | Outcome::Version(text)) => {
-                println!("{text}");
-                ExitCode::SUCCESS
+                match writeln!(std::io::stdout(), "{text}") {
+                    Err(error) if error.kind() != ErrorKind::BrokenPipe => ExitCode::FAILURE,
+                    _ => ExitCode::SUCCESS,
+                }
             }
             Err(error @ Error::Usage(_)) => {
                 eprintln!("{error}\n\nRun `{name} --help` for usage");

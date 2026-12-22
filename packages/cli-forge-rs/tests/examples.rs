@@ -1,13 +1,27 @@
 //! Runs the examples with the assertions their TypeScript versions declare.
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+
+fn command(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO"));
+    command
+        .args(["run", "--quiet", "--locked", "--example", "basic-cli", "--"])
+        .args(args);
+    command
+}
 
 fn basic_cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO"))
-        .args(["run", "--quiet", "--locked", "--example", "basic-cli", "--"])
-        .args(args)
-        .output()
-        .expect("cargo runs")
+    command(args).output().expect("cargo runs")
+}
+
+#[test]
+fn help_survives_a_reader_that_closes_early() {
+    let mut child = command(&["--help"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("cargo runs");
+    drop(child.stdout.take());
+    assert!(child.wait().expect("cargo exits").success());
 }
 
 #[test]
