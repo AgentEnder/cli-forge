@@ -1,0 +1,21 @@
+error[E0277]: the trait bound `&str: IntoDefault<u16>` is not satisfied
+ --> tests/ui/wrong_default.rs:4:55
+  |
+4 |     let _ = cli("app").option(arg!(port: u16).default("3000"));
+  |                                               ------- ^^^^^^ the trait `IntoDefault<u16>` is not implemented for `&str`
+  |                                               |
+  |                                               required by a bound introduced by this call
+  |
+help: `&str` implements trait `IntoDefault<T>`
+ --> src/arg.rs
+  |
+  | impl IntoDefault<String> for &str {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoDefault<String>`
+...
+  | impl IntoDefault<PathBuf> for &str {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `IntoDefault<PathBuf>`
+note: required by a bound in `Arg::<F, T>::default`
+ --> src/arg.rs
+  |
+  |     pub fn default<D: IntoDefault<T> + 'static>(mut self, value: D) -> Self {
+  |                       ^^^^^^^^^^^^^^ required by this bound in `Arg::<F, T>::default`

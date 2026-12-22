@@ -1,0 +1,12 @@
+error[E0308]: mismatched types
+ --> tests/ui/wrong_type.rs:5:28
+  |
+5 |         let port: String = args.port;
+  |                   ------   ^^^^^^^^^ expected `String`, found `u16`
+  |                   |
+  |                   expected due to this
+  |
+help: try using a conversion method
+  |
+5 |         let port: String = args.port.to_string();
+  |                                     ++++++++++++

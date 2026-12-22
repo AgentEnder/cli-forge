@@ -1,0 +1,38 @@
+{
+  "name": "cli-forge-rs",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "packages/cli-forge-rs/src",
+  "projectType": "library",
+  "tags": [],
+  "namedInputs": {
+    "rust": ["{projectRoot}/**/*", "sharedGlobals"]
+  },
+  "targets": {
+    "build": {
+      "command": "cargo build --locked",
+      "options": { "cwd": "{projectRoot}" },
+      "inputs": ["rust"],
+      "outputs": []
+    },
+    "test": {
+      "command": "cargo test --locked",
+      "options": { "cwd": "{projectRoot}" },
+      "inputs": ["rust"],
+      "outputs": []
+    },
+    "lint": {
+      "cache": true,
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "{projectRoot}",
+        "parallel": false,
+        "commands": [
+          "cargo fmt --check",
+          "cargo clippy --locked --all-targets -- -D warnings"
+        ]
+      },
+      "inputs": ["rust"],
+      "outputs": []
+    }
+  }
+}
