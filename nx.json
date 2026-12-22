@@ -37,7 +37,7 @@
     }
   ],
   "release": {
-    "projects": ["packages/*"],
+    "projects": ["packages/*", "!cli-forge-rs"],
     "version": {
       "preVersionCommand": "npx nx run-many -t build --exclude docs-site",
       "conventionalCommits": true
