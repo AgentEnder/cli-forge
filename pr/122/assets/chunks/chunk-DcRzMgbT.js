@@ -1,0 +1,1 @@
+import{o as e}from"./chunk-Cf_tDb4_.js";function t(){return e()?.data}export{t};
