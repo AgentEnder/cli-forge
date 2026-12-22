@@ -1,0 +1,5 @@
+error[E0609]: no field `port` on type `&()`
+ --> tests/ui/sibling_option.rs:6:68
+  |
+6 |         .command("build", |c| c.handler(|args| println!("{}", args.port)));
+  |                                                                    ^^^^ unknown field

@@ -1,0 +1,5 @@
+error[E0609]: no field `verbose` on type `&()`
+ --> tests/ui/late_parent_option.rs:5:68
+  |
+5 |         .command("serve", |c| c.handler(|args| println!("{}", args.verbose)))
+  |                                                                    ^^^^^^^ unknown field

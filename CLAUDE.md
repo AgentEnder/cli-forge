@@ -8,6 +8,7 @@ A type-safe CLI builder library for Node.js with automatic help generation, midd
 packages/
 ├── cli-forge/          # High-level CLI builder (user-facing API)
 ├── parser/             # Low-level argument parser (type inference engine)
+├── cli-forge-rs/       # Rust version of the CLI builder (standalone crate)
 examples/               # Runnable examples with YAML front-matter
 e2e/                    # End-to-end tests (runs examples)
 docs-site/              # Docusaurus documentation site

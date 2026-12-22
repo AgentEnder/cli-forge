@@ -1,0 +1,21 @@
+[package]
+name = "cli-forge-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+description = "A CLI builder with chained definitions and fully typed arguments"
+license = "ISC"
+repository = "https://github.com/AgentEnder/cli-forge"
+publish = false
+
+[lib]
+name = "cli_forge"
+
+[dev-dependencies]
+trybuild = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace]

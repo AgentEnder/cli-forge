@@ -1,0 +1,53 @@
+error[E0277]: the trait bound `Custom: FromStr` is not satisfied
+ --> tests/ui/not_from_str.rs:6:31
+  |
+6 |     let _ = cli("app").option(arg!(custom: Custom));
+  |                               ^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `FromStr` is not implemented for `Custom`
+ --> tests/ui/not_from_str.rs:3:1
+  |
+3 | struct Custom;
+  | ^^^^^^^^^^^^^
+  = help: the following other types implement trait `FromStr`:
+            ByteString
+            CString
+            IpAddr
+            Ipv4Addr
+            Ipv6Addr
+            NonZero<i128>
+            NonZero<i16>
+            NonZero<i32>
+          and $N others
+note: required by a bound in `cli_forge::__private::FromStrFallback::arg`
+ --> src/arg.rs
+  |
+  |     fn arg(self) -> Arg<F, T>
+  |        --- required by a bound in this associated function
+  |     where
+  |         T: FromStr<Err: Display> + 'static;
+  |            ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `FromStrFallback::arg`
+  = note: this error originates in the macro `arg` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Custom: FromStr` is not satisfied
+ --> tests/ui/not_from_str.rs:6:31
+  |
+6 |     let _ = cli("app").option(arg!(custom: Custom));
+  |                               ^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `FromStr` is not implemented for `Custom`
+ --> tests/ui/not_from_str.rs:3:1
+  |
+3 | struct Custom;
+  | ^^^^^^^^^^^^^
+  = help: the following other types implement trait `FromStr`:
+            ByteString
+            CString
+            IpAddr
+            Ipv4Addr
+            Ipv6Addr
+            NonZero<i128>
+            NonZero<i16>
+            NonZero<i32>
+          and $N others
+  = note: this error originates in the macro `arg` (in Nightly builds, run with -Z macro-backtrace for more info)

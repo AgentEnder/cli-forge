@@ -1,0 +1,11 @@
+error[E0609]: no field `prot` on type `&With<u16, ()>`
+ --> tests/ui/unknown_field.rs:6:45
+  |
+6 |         .handler(|args| println!("{}", args.prot));
+  |                                             ^^^^ unknown field
+  |
+help: a field with a similar name exists
+  |
+6 -         .handler(|args| println!("{}", args.prot));
+6 +         .handler(|args| println!("{}", args.port));
+  |

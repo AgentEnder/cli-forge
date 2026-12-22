@@ -1,0 +1,61 @@
+{
+  "name": "cli-forge-rs",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "packages/cli-forge-rs/src",
+  "projectType": "library",
+  "tags": [],
+  "namedInputs": {
+    "rust": [
+      "{projectRoot}/**/*",
+      "sharedGlobals",
+      {
+        "runtime": "node -p process.platform+process.arch"
+      }
+    ]
+  },
+  "targets": {
+    "toolchain": {
+      "command": "rustc --version",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "cache": false,
+      "metadata": {
+        "description": "Installs the pinned Rust toolchain through rustup, once, before targets that run in parallel need it"
+      }
+    },
+    "build": {
+      "dependsOn": ["toolchain"],
+      "command": "cargo build --locked",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "inputs": ["rust"],
+      "outputs": []
+    },
+    "test": {
+      "dependsOn": ["toolchain"],
+      "command": "cargo test --locked",
+      "options": {
+        "cwd": "{projectRoot}"
+      },
+      "inputs": ["rust"],
+      "outputs": []
+    },
+    "lint": {
+      "dependsOn": ["toolchain"],
+      "cache": true,
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "{projectRoot}",
+        "parallel": false,
+        "commands": [
+          "cargo fmt --check",
+          "cargo clippy --locked --all-targets -- -D warnings"
+        ]
+      },
+      "inputs": ["rust"],
+      "outputs": []
+    }
+  }
+}

@@ -1,0 +1,4 @@
+# The compile-fail tests snapshot compiler errors, so the version is pinned.
+[toolchain]
+channel = "1.97.1"
+components = ["clippy", "rustfmt"]
